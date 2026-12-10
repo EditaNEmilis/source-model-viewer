@@ -31,12 +31,25 @@ def _check_texture_refs(base_dir, texture_params, warnings):
         if not ref or not isinstance(ref, str):
             warnings.append(f"texture param {name!r} has empty value")
             continue
-        # Refs are usually like "brick/brickwall" or "brick/brickwall.vtf";
-        # only probe the filesystem for simple relative names.
-        if ref.startswith(("#", "$", "!", "sprites/", "materials/")):
+        # Engine refs are materials-root relative (often written with a
+        # leading materials/ prefix). Probe relative to the material's
+        # folder, its parent, and stripping the prefix, so the common
+        # form is actually checked.
+        if ref.startswith(("#", "$", "!")):
             continue
-        candidate = os.path.join(base_dir, ref)
-        candidates = [candidate, candidate + ".vtf", candidate + ".vtex_c"]
+        rel = ref.replace("\\", "/")
+        probes = []
+        for root in (base_dir, os.path.dirname(base_dir)):
+            probes.append(os.path.join(root, rel))
+            probes.append(os.path.join(root, "materials", rel))
+        if rel.lower().startswith("materials/"):
+            stripped = rel[len("materials/"):]
+            probes.append(os.path.join(base_dir, stripped))
+            probes.append(os.path.join(os.path.dirname(base_dir), stripped))
+            probes.append(os.path.join(os.path.dirname(base_dir), "materials", stripped))
+        candidates = []
+        for probe in probes:
+            candidates.extend([probe, probe + ".vtf", probe + ".vtex_c"])
         if not any(os.path.isfile(c) for c in candidates):
             warnings.append(f"texture param {name!r} points at missing file {ref!r} (looked next to material)")
 
@@ -66,14 +79,29 @@ def check_one(path):
         }
         return {"stats": stats, "warnings": warnings, "errors": errors}, "vmat_c"
 
+    if not lower.endswith(".vmt"):
+        return (
+            {"stats": {}, "warnings": [], "errors": [f"unsupported extension for materialcheck: {path}"]},
+            os.path.splitext(lower)[1].lstrip(".") or "unknown",
+        )
+
     from viewer.vmt_parser import parse_vmt
     shader, params = parse_vmt(path)
     if not shader:
-        errors.append("no shader name")
+        warnings.append("no shader name")
     base_keys = [k for k in params if "basetexture" in k or "diffuse" in k or "albedo" in k]
     if not base_keys:
         warnings.append("no $basetexture-like param (untextured or vertex-lit fallback?)")
-    _check_texture_refs(base_dir, {k: v for k, v in params.items() if v and ("/" in v or v.lower().endswith((".vtf", ".vtex_c")))}, warnings)
+    texture_params = {}
+    for key, value in params.items():
+        if not value or not isinstance(value, str):
+            continue
+        lowered = key.lower()
+        # Texture-valued params: anything naming a texture explicitly,
+        # plus plain names like $basetexture "brickwall" (no slash).
+        if "texture" in lowered or ("/" in value or value.lower().endswith((".vtf", ".vtex_c"))):
+            texture_params[key] = value
+    _check_texture_refs(base_dir, texture_params, warnings)
     stats = {"shader": shader, "params": len(params), "keys": sorted(params)}
     return {"stats": stats, "warnings": warnings, "errors": errors}, "vmt"
 

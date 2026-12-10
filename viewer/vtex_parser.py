@@ -4,7 +4,7 @@ Layout of the DATA block (ValveResourceFormat ``Texture``):
 
 * 40 byte header: version, flags, reflectivity, width, height, depth,
   format, mip count, picmip, extra-data offset/count.
-* extra-data entries (12 bytes each); type 4 carries per-mip LZ4 sizes.
+* extra-data entries (12 bytes each). Type 4 carries per-mip LZ4 sizes.
 * the pixel data is appended after the DATA block (at the file-size
   field), smallest mip first, mip 0 last.
 
@@ -166,7 +166,10 @@ def _mip_size(fmt: int, width: int, height: int) -> int:
         blocks_x = max(1, (max(1, width) + 3) // 4)
         blocks_y = max(1, (max(1, height) + 3) // 4)
         return blocks_x * blocks_y * block[1]
-    return max(1, width) * max(1, height) * _BYTES_PER_PIXEL.get(fmt, 4)
+    bpp = _BYTES_PER_PIXEL.get(fmt)
+    if bpp is None:
+        raise VtexError(f"Unknown VTEX format {fmt}")
+    return max(1, width) * max(1, height) * bpp
 
 
 def _read_extra_data(
@@ -267,15 +270,7 @@ def _decode_uncompressed(
     if fmt == 32:
         return _decode_a8(raw, width, height)
     if fmt == 33:
-        expected = width * height
-        pixels = np.frombuffer(raw[:expected], dtype=np.uint8)
-        out = np.empty((height, width, 4), dtype=np.uint8)
-        gray = pixels.reshape(height, width)
-        out[:, :, 0] = gray
-        out[:, :, 1] = gray
-        out[:, :, 2] = gray
-        out[:, :, 3] = 255
-        return out
+        return _decode_i8(raw, width, height)
     if fmt == 5:
         return _decode_r16(raw, width, height)
     if fmt == 6:
@@ -372,7 +367,7 @@ def parse_vtex_c(path: str) -> VtexTexture:
     except Source2Error as error:
         raise VtexError(str(error)) from error
 
-    # mips arrive largest last; reorder to level 0 first.
+    # mips arrive largest last. Reorder to level 0 first.
     mips.sort(key=lambda mip: mip[0])
 
     block = _BLOCK_FORMATS.get(fmt)

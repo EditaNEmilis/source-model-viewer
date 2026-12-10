@@ -14,6 +14,7 @@ from viewer.smd_parser import (
     SmdTriangle,
     SmdVertex,
     VertexTarget,
+    _normalize_normal,
 )
 
 
@@ -189,6 +190,11 @@ def parse_dmx(path: str) -> DmxDocument:
                         )
 
                     except Exception as error:
+                        # Only format errors are layout guesses worth
+                        # retrying with another profile. A bug in the
+                        # parser itself must surface, not be retried away.
+                        if not isinstance(error, (DmxParseError, struct.error)):
+                            raise
                         errors.append(
                             (
                                 0,
@@ -197,6 +203,9 @@ def parse_dmx(path: str) -> DmxDocument:
                         )
 
         errors.sort(key=lambda item: item[0], reverse=True)
+
+        if not errors:
+            raise ValueError("Could not parse binary DMX: no data starts to try")
 
         message = "Could not parse binary DMX.\n\nBest attempt:\n" + errors[0][1]
 
@@ -858,7 +867,7 @@ def _array_scalar_code(type_code, encoding_version=0):
 
 
 def _read_binary_value(reader, string_table, profile, type_code):
-    # uint64 and uint8 are scalar types in Source 2 binary 9; in older
+    # uint64 and uint8 are scalar types in Source 2 binary 9. In older
     # versions 15 and 16 are array ids instead.
     if reader.encoding_version >= 9:
         if type_code == 15:
@@ -1142,26 +1151,16 @@ def _get_quaternion_array(element, *names):
     return [_to_quaternion(value) for value in _get_array(element, *names)]
 
 
-def _get_time_array(element, *names):
-    return [_to_float(value) for value in _get_array(element, *names)]
-
-
-def _normalize_vector(value):
-    x, y, z = value
-    length = math.sqrt(x * x + y * y + z * z)
-
-    if length < 0.00000001:
-        return (0.0, 0.0, 1.0)
-
-    return (x / length, y / length, z / length)
-
-
 def _build_bones(document):
     model_element = document.find_first("DmeModel")
 
-    joints = []
+    # Prefer the DmeJoint elements: they carry the children hierarchy.
+    # jointTransforms on the model only holds DmeTransform entries
+    # (position/orientation, no children), so building bones from it
+    # left every parent -1 and collapsed the skeleton overlay.
+    joints = document.find_all("DmeJoint")
 
-    if model_element is not None:
+    if not joints and model_element is not None:
         joint_list_value = _attr(model_element, "jointList")
 
         if joint_list_value is None:
@@ -1173,9 +1172,6 @@ def _build_bones(document):
 
                 if joint is not None:
                     joints.append(joint)
-
-    if not joints:
-        joints = document.find_all("DmeJoint")
 
     bones = []
     id_by_name = {}
@@ -1502,7 +1498,7 @@ def _build_vertex_targets(document, model, pos_pool_of, norm_pool_of, mesh_verte
                 new_normal = base_normals[smd_index]
                 normal_offset = normal_offsets.get(norm_pool_of[smd_index])
                 if normal_offset is not None:
-                    new_normal = _normalize_vector(
+                    new_normal = _normalize_normal(
                         (
                             new_normal[0] + normal_offset[0],
                             new_normal[1] + normal_offset[1],
@@ -1667,7 +1663,7 @@ def _build_single_animation_model(document, clip, reference_model):
             layer = log
         if layer is None:
             continue
-        times = _get_time_array(layer, "times")
+        times = _get_float_array(layer, "times")
         if not times:
             continue
         if attribute_name == "position":

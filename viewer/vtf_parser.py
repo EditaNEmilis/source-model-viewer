@@ -123,16 +123,6 @@ class VtfInfo:
         self.header_size = 80
 
 
-def _block_size(fmt, width, height):
-    """Return byte size for one 4x4 block or one row of uncompressed data."""
-    if fmt in (IMAGE_FORMAT_DXT1, IMAGE_FORMAT_DXT1_ONEBITALPHA):
-        return 8
-    if fmt in (IMAGE_FORMAT_DXT3, IMAGE_FORMAT_DXT5,
-               IMAGE_FORMAT_ATI1N, IMAGE_FORMAT_ATI2N):
-        return 16
-    return 0
-
-
 def _mip_image_size(fmt, width, height):
     """Compute byte size for one mip level of one face/frame."""
     w = max(1, width)
@@ -240,6 +230,11 @@ def parse_vtf(path: str) -> Tuple[VtfInfo, np.ndarray]:
     info = VtfInfo()
     info.version_major = version_major
     info.version_minor = version_minor
+
+    # Header unpacks below reach offset 72+ (7.3 standard fields).
+    # a short file must fail as VtfError, not struct.error.
+    if len(data) < 80:
+        raise VtfError("VTF header truncated")
 
     if version_minor <= 1 and not _is_sized_header(data):
         # Very old format, minimal header

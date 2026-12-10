@@ -62,6 +62,12 @@ def check_one(path):
             errors.append(f"decoded RGBA shape {tex.rgba.shape} != ({tex.height}, {tex.width})")
         return {"stats": stats, "warnings": warnings, "errors": errors}, "vtex_c"
 
+    if not lower.endswith(".vtf"):
+        return (
+            {"stats": {}, "warnings": [], "errors": [f"unsupported extension for texturecheck: {path}"]},
+            os.path.splitext(lower)[1].lstrip(".") or "unknown",
+        )
+
     from viewer.vtf_parser import FORMAT_NAMES, parse_vtf
     info, rgba = parse_vtf(path)
     warnings = []

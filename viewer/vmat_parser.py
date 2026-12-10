@@ -56,15 +56,28 @@ class VmatMaterial:
 
 
 def is_vmat_c_file(path: str) -> bool:
+    # Block order varies per resource (REDA/REDI/DATA/RERL in any
+    # order), so scan the block table instead of fixed offsets.
     try:
         with open(path, "rb") as handle:
-            data = handle.read(32)
+            data = handle.read(128)
     except OSError:
         return False
     if len(data) < 16:
         return False
     header_version = struct.unpack_from("<H", data, 4)[0]
-    return header_version == 12
+    if header_version != 12:
+        return False
+    tags = set()
+    for index in range(8):
+        offset = 16 + index * 12
+        if offset + 12 > len(data):
+            break
+        tags.add(data[offset:offset + 4])
+        block_offset, block_size = struct.unpack_from("<2I", data, offset + 4)
+        if block_offset == 0 and block_size == 0:
+            break
+    return b"REDI" in tags and b"DATA" in tags
 
 
 def _as_list(value) -> List:

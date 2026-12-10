@@ -65,7 +65,7 @@ class SettingsDialog(QDialog):
         self.filter_combo = QComboBox()
         self.filter_combo.addItems(["Trilinear (Smooth)", "Bilinear", "Nearest / Point (Pixelated)"])
         self.filter_combo.setCurrentIndex(
-            self.settings.value("materials/filter_mode", 0, type=int)
+            max(0, min(self.settings.value("materials/filter_mode", 0, type=int), 2))
         )
         mat_form.addRow("Texture Filtering:", self.filter_combo)
 
@@ -265,8 +265,8 @@ class SettingsDialog(QDialog):
         layout.addLayout(btn_layout)
 
     def _preview_skybox(self, _index):
-        # Live preview behind the dialog; Cancel leaves the saved
-        # setting in place, the next apply_settings() restores it.
+        # Live preview behind the dialog. Cancelling restores the
+        # saved skybox (see open_settings in main_window).
         parent = self.parent()
         viewport = getattr(parent, "viewport", None)
         if viewport is not None:

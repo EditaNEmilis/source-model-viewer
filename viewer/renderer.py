@@ -392,6 +392,9 @@ class Renderer:
         self._skybox_textures = []
         self._skybox_dirty = False
         self.skybox_error = ""
+        self.embedded_textures = {}
+        self._checker_tex = None
+        self.renderer_error = ""
 
     def initialize(self):
         glActiveTexture(GL_TEXTURE0)
@@ -468,12 +471,6 @@ class Renderer:
         self._skybox_dirty = True
         return True
 
-    def set_skybox_faces(self, faces, name=""):
-        """Inject preloaded faces (six RGBA arrays in skybox FACE_ORDER)."""
-        self.skybox_name = name
-        self._skybox_faces = list(faces) if faces else None
-        self._skybox_dirty = True
-
     def _ensure_skybox_textures(self):
         if not self._skybox_dirty:
             return self._skybox_textures
@@ -485,7 +482,7 @@ class Renderer:
 
         if self._skybox_faces:
             for rgba in self._skybox_faces:
-                # Face arrays are top-row-first; flip so texture v=0 is
+                # Face arrays are top-row-first. Flip so texture v=0 is
                 # the bottom row as OpenGL expects.
                 self._skybox_textures.append(
                     self._upload_rgba_texture(np.ascontiguousarray(rgba[::-1]))
@@ -512,7 +509,7 @@ class Renderer:
         for suffix in FACE_ORDER:
             forward, right, true_up = face_basis(suffix)
             # Each face is offset from the center along its forward
-            # direction; without that offset every quad passes through
+            # direction. Without that offset every quad passes through
             # the eye and is edge-on (invisible).
             face_center = forward * half
             corners = [
@@ -535,8 +532,8 @@ class Renderer:
         glDepthMask(False)
         glEnable(GL_TEXTURE_2D)
         glActiveTexture(GL_TEXTURE0)
-        # Fixed-function texturing multiplies by the current color;
-        # reset it so the sky is not tinted by the axes from last frame.
+        # Fixed-function texturing multiplies by the current color.
+        # Reset it so the sky is not tinted by the axes from last frame.
         glColor4f(1.0, 1.0, 1.0, 1.0)
         glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE)
         try:
@@ -599,6 +596,9 @@ class Renderer:
         self.mesh.release()
         self._unload_textures()
         self._material_batches = []
+        # Keyed by id(model). Clear unconditionally so a rebuilt model
+        # can never alias a recycled id from a previous model.
+        self._cell_animation_cache = {}
         vertex_weights = []
 
         if model and model.has_geometry:
@@ -628,7 +628,7 @@ class Renderer:
                 self.reset_camera()
             else:
                 # The grid and camera keep the original center. Shift the
-                # new variant so its own center lands on that same point;
+                # new variant so its own center lands on that same point.
                 # otherwise a differently sized option appears off-center
                 # and can clip against the viewport.
                 self._center_offset = [
@@ -711,7 +711,7 @@ class Renderer:
         if mode == self.texture_filter_mode:
             return
         self.texture_filter_mode = mode
-        if self.texture_cache or self.material_maps or getattr(self, "_checker_tex", None):
+        if self.texture_cache or self.material_maps or self._checker_tex:
             self._unload_textures()
 
     def _texture_filters(self, has_mipmaps=True):
@@ -735,7 +735,7 @@ class Renderer:
         self.texture_cache = {}
         self.material_props = {}
         self.material_maps = {}
-        checker_id = getattr(self, "_checker_tex", None)
+        checker_id = self._checker_tex
         if checker_id:
             try:
                 glDeleteTextures(1, [checker_id])
@@ -858,7 +858,7 @@ class Renderer:
         Returns one dict per material with ``name``, the resolved
         ``texture`` path, a short ``status`` and a ``detail`` path for the
         intermediate file (VMT or VMAT). Used by the View > Materials
-        dialog; nothing is uploaded or cached here.
+        dialog. Nothing is uploaded or cached here.
         """
         model = self.model
         if model is None:
@@ -1647,9 +1647,6 @@ class Renderer:
     # Camera and view
     # ------------------------------------------------------------------
 
-    def reset_view(self):
-        self.reset_camera()
-
     def reset_camera(self):
         min_bound, max_bound = self._display_bounds()
         if min_bound and max_bound:
@@ -1704,17 +1701,8 @@ class Renderer:
     def clip_names(self):
         return [name for name, _ in self._animation_clips]
 
-    def current_clip_name(self):
-        return self._current_clip_name
-
     def current_clip_index(self):
         return self._current_clip_index
-
-    def clip_metadata(self, index):
-        if 0 <= index < len(self._animation_clips):
-            _, model = self._animation_clips[index]
-            return model.metadata
-        return {}
 
     def set_skeletal_progress(self, progress):
         count = self.skeletal_frame_count()
@@ -2099,7 +2087,7 @@ class Renderer:
         glLineWidth(1.0)
 
     def _get_checker_texture(self):
-        tex_id = getattr(self, "_checker_tex", None)
+        tex_id = self._checker_tex
         if tex_id:
             return tex_id
         size = 128
@@ -2125,7 +2113,13 @@ class Renderer:
             else:
                 locals_map = dict(self.rig.bind_local)
             worlds = evaluate_world_matrices(self.rig, locals_map)
-        except Exception:
+        except Exception as error:
+            # No GL state touched yet, so this cannot leak state. It is
+            # purely visibility. Record it instead of swallowing it.
+            message = f"Skeleton overlay failed: {error}"
+            if self.renderer_error != message:
+                self.renderer_error = message
+                print(message, file=sys.stderr)
             return
         points = {}
         for bone_id, mat in worlds.items():
@@ -2137,6 +2131,36 @@ class Renderer:
         # Skeleton is an overlay: ignore depth so bones stay visible
         # through the mesh instead of hiding inside it.
         glDisable(GL_DEPTH_TEST)
+        self._push_model_transform()
+        try:
+            glLineWidth(2.0)
+            glBegin(GL_LINES)
+            glColor3f(1.0, 0.8, 0.2)
+            for bone_id in self.rig.bone_ids:
+                parent_id = self.rig.parent.get(bone_id, -1)
+                if parent_id in points and bone_id in points:
+                    glVertex3f(*points[parent_id])
+                    glVertex3f(*points[bone_id])
+            glEnd()
+            glPointSize(5.0)
+            glBegin(GL_POINTS)
+            glColor3f(1.0, 0.4, 0.2)
+            for bone_id in self.rig.bone_ids:
+                if bone_id in points:
+                    glVertex3f(*points[bone_id])
+            glEnd()
+            glPointSize(1.0)
+            glLineWidth(1.0)
+        finally:
+            glPopMatrix()
+            glEnable(GL_DEPTH_TEST)
+
+    def _push_model_transform(self):
+        """Push the model-view matrix and apply model offset/rotation.
+
+        Caller must pop. Shared by the model and skeleton passes so
+        the two transforms can never drift apart.
+        """
         glPushMatrix()
         glTranslatef(*self._model_translation())
         glRotatef(self.model_rotation[0], 1.0, 0.0, 0.0)
@@ -2144,26 +2168,6 @@ class Renderer:
         glRotatef(self.model_rotation[2], 0.0, 0.0, 1.0)
         if self._root_motion_enabled and abs(self.root_motion_angle) > 0.000001:
             glRotatef(self.root_motion_angle, 0.0, 0.0, 1.0)
-        glLineWidth(2.0)
-        glBegin(GL_LINES)
-        glColor3f(1.0, 0.8, 0.2)
-        for bone_id in self.rig.bone_ids:
-            parent_id = self.rig.parent.get(bone_id, -1)
-            if parent_id in points and bone_id in points:
-                glVertex3f(*points[parent_id])
-                glVertex3f(*points[bone_id])
-        glEnd()
-        glPointSize(5.0)
-        glBegin(GL_POINTS)
-        glColor3f(1.0, 0.4, 0.2)
-        for bone_id in self.rig.bone_ids:
-            if bone_id in points:
-                glVertex3f(*points[bone_id])
-        glEnd()
-        glPointSize(1.0)
-        glLineWidth(1.0)
-        glPopMatrix()
-        glEnable(GL_DEPTH_TEST)
 
     def _draw_model(self):
         if (
@@ -2193,13 +2197,18 @@ class Renderer:
         else:
             glDisable(GL_CULL_FACE)
 
-        glPushMatrix()
-        glTranslatef(*self._model_translation())
-        glRotatef(self.model_rotation[0], 1.0, 0.0, 0.0)
-        glRotatef(self.model_rotation[1], 0.0, 1.0, 0.0)
-        glRotatef(self.model_rotation[2], 0.0, 0.0, 1.0)
-        if self._root_motion_enabled and abs(self.root_motion_angle) > 0.000001:
-            glRotatef(self.root_motion_angle, 0.0, 0.0, 1.0)
+        self._push_model_transform()
+        try:
+            self._draw_model_batches()
+        finally:
+            glPopMatrix()
+            glColorMask(True, True, True, True)
+            glDisable(GL_ALPHA_TEST)
+            glDisable(GL_BLEND)
+            glDisable(GL_LIGHTING)
+
+    def _draw_model_batches(self):
+        """Draw all material batches. Caller owns the pushed matrix."""
 
         use_checker = self.view_mode == "uv_checker"
         use_solid = self.view_mode == "solid"
@@ -2214,6 +2223,10 @@ class Renderer:
             blend = not self._is_source2_model()
 
             for mat_name, offset, count in self._material_batches:
+                # Load before reading props: the first draw of each
+                # material used to see empty props and only pick up
+                # nodraw/blend/alphatest/tint on the second paint.
+                self._load_material_texture(mat_name)
                 props = self.material_props.get(mat_name, {})
 
                 if props.get("nodraw"):
@@ -2274,7 +2287,7 @@ class Renderer:
                     glDisable(GL_TEXTURE_2D)
                     continue
 
-                tex_id = self._load_material_texture(mat_name)
+                tex_id = self.texture_cache.get(mat_name)
 
                 # Apply color tint
                 color = props.get("color", (1.0, 1.0, 1.0, 1.0))
@@ -2306,12 +2319,6 @@ class Renderer:
             glLineWidth(1.0)
             self.mesh.draw(with_texcoords=False, with_colors=False)
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
-
-        glPopMatrix()
-        glColorMask(True, True, True, True)
-        glDisable(GL_ALPHA_TEST)
-        glDisable(GL_BLEND)
-        glDisable(GL_LIGHTING)
 
     def _material_color(self, material):
         if not material:

@@ -97,9 +97,14 @@ def check_one(path):
         _add_compiled_animation_stats(model, result)
         return result, "mdl"
 
-    # .smd / .vta (and anything else, like the GUI falls back to SMD).
-    from viewer.smd_parser import parse_smd
-    return check_smd_model(parse_smd(path)), os.path.splitext(lower)[1].lstrip(".")
+    if lower.endswith((".smd", ".vta")):
+        from viewer.smd_parser import parse_smd
+        return check_smd_model(parse_smd(path)), os.path.splitext(lower)[1].lstrip(".")
+
+    return (
+        {"stats": {}, "warnings": [], "errors": [f"unsupported extension for modelcheck: {path}"]},
+        os.path.splitext(lower)[1].lstrip(".") or "unknown",
+    )
 
 
 def main(argv=None):

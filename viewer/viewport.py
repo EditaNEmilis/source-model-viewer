@@ -2,7 +2,6 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from viewer.renderer import Renderer
-from viewer.smd_parser import SmdModel
 
 
 class Viewport(QOpenGLWidget):
@@ -33,8 +32,22 @@ class Viewport(QOpenGLWidget):
     def paintGL(self):
         self.renderer.paint()
 
-    def set_model(self, model: SmdModel, preserve_view=False):
-        self.renderer.set_model(model, preserve_view=preserve_view)
+    def set_model(self, model=None, preserve_view=False):
+        # GL uploads (mesh build, texture unload) run outside paint.
+        # make this widget's context current so they target it
+        # explicitly instead of relying on Qt leaving it current.
+        # If the context cannot be made current (headless/offscreen
+        # platform with no GL), skip the uploads: the mesh rebuild
+        # still records state and the next real paint re-uploads.
+        if self.context() is None:
+            self.renderer.set_model(model, preserve_view=preserve_view)
+            self.update()
+            return
+        self.makeCurrent()
+        try:
+            self.renderer.set_model(model, preserve_view=preserve_view)
+        finally:
+            self.doneCurrent()
         self.update()
 
     def set_animation_targets(self, targets):
@@ -227,10 +240,6 @@ class Viewport(QOpenGLWidget):
         self.renderer.set_frame(frame)
         self.update()
 
-    def reset_view(self):
-        self.renderer.reset_view()
-        self.update()
-
     def reset_camera(self):
         self.renderer.reset_camera()
         self.update()
@@ -255,14 +264,8 @@ class Viewport(QOpenGLWidget):
         self.renderer.set_skeletal_progress(progress)
         self.update()
 
-    def clip_metadata(self, index):
-        return self.renderer.clip_metadata(index)
-
     def clip_names(self):
         return self.renderer.clip_names()
-
-    def current_clip_name(self):
-        return self.renderer.current_clip_name()
 
     def current_clip_index(self):
         return self.renderer.current_clip_index()
@@ -317,6 +320,11 @@ class Viewport(QOpenGLWidget):
 
         buttons = event.buttons()
         modifiers = event.modifiers()
+
+        if not buttons and not self.model_move_mode:
+            self.last_mouse_position = position
+            event.accept()
+            return
 
         model_move_modifier = modifiers & (Qt.ControlModifier | Qt.AltModifier)
 

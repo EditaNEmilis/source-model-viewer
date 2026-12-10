@@ -55,12 +55,6 @@ def icon_paths(theme=None):
     return [p for p in _icon_files(other) if os.path.isfile(p)]
 
 
-def app_icon_path(theme=None):
-    """First icon path for ``theme``, or "" when no icon file exists."""
-    paths = icon_paths(theme)
-    return paths[0] if paths else ""
-
-
 def get_app_icon(theme=None):
     """QIcon for ``theme``, or an empty QIcon when no icon file exists."""
     icon = QIcon()

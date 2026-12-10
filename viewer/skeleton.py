@@ -174,7 +174,7 @@ def slerp_rotation(a: Vector3, b: Vector3, amount: float) -> Vector3:
     Euler lerp swings the long way around whenever a channel crosses a
     branch cut (wrapped spins, aliasing flips, gimbal-zone swings), which
     reads as one-frame pops. Slerping in quat space follows the true
-    motion instead; converting back to euler keeps the Transform shape
+    motion instead. Converting back to euler keeps the Transform shape
     unchanged for existing callers.
     """
     return quat_to_euler(
@@ -204,9 +204,16 @@ class SkeletonRig:
         self._build_bind_pose()
 
     def _build_bind_pose(self):
+        visiting = set()
+
         def compute(bone_id: int):
             if bone_id in self.bind_world:
                 return self.bind_world[bone_id]
+            if bone_id in visiting:
+                # Parent cycle in parser output: fall back to identity
+                # for the cycle instead of recursing forever.
+                return identity_matrix()
+            visiting.add(bone_id)
 
             parent_id = self.parent.get(bone_id, -1)
             parent_matrix = identity_matrix()
@@ -219,6 +226,7 @@ class SkeletonRig:
 
             self.bind_world[bone_id] = world_matrix
             self.inv_bind[bone_id] = invert_affine_matrix(world_matrix)
+            visiting.discard(bone_id)
 
             return world_matrix
 
@@ -231,10 +239,15 @@ def evaluate_world_matrices(
     local_transforms: Dict[int, Transform],
 ) -> Dict[int, Matrix]:
     world_matrices: Dict[int, Matrix] = {}
+    visiting = set()
 
     def compute(bone_id: int) -> Matrix:
         if bone_id in world_matrices:
             return world_matrices[bone_id]
+        if bone_id in visiting:
+            # Parent cycle: identity for the cycle, see _build_bind_pose.
+            return identity_matrix()
+        visiting.add(bone_id)
 
         parent_id = rig.parent.get(bone_id, -1)
         parent_matrix = identity_matrix()
@@ -247,6 +260,7 @@ def evaluate_world_matrices(
         world_matrix = multiply_matrices(parent_matrix, local_matrix)
 
         world_matrices[bone_id] = world_matrix
+        visiting.discard(bone_id)
 
         return world_matrix
 

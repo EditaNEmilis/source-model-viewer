@@ -55,10 +55,6 @@ STUDIO_MOTION_TYPES = (
 )
 
 
-def is_gldsrc_version(version: int) -> bool:
-    return 0 < version < 25
-
-
 def _read_name(raw: bytes) -> str:
     return raw.split(b"\x00", 1)[0].decode("latin-1", errors="ignore").strip()
 
@@ -118,7 +114,13 @@ def _blend_axis_label(blend_type, axis, controllers) -> str:
 
 
 def _blend_groupsize(desc) -> tuple:
-    """Infer the blend grid from a GoldSrc sequence description."""
+    """Infer the blend grid from a GoldSrc sequence description.
+
+    Flagged for verification: the 2x2 inference below applies to any
+    even blend count >= 4 with both blend types set, so a 6-blend
+    sequence would place blends 5-6 at y=2 outside a 2x2 grid.
+    Constraining this to count == 4 needs a confirming sample first.
+    """
     count = max(1, int(desc.get("numblends", 1) or 1))
     blend_type = desc.get("blend_type") or (0, 0)
     if count >= 4 and blend_type[0] and blend_type[1] and count % 2 == 0:
@@ -151,7 +153,7 @@ def _find_texture_mdl(mdl_path: str):
         return candidate
 
     # Companion texture models (e.g. Half-Life HD *_t.mdl packs) often
-    # differ in case; fall back to a case-insensitive directory scan.
+    # differ in case. Fall back to a case-insensitive directory scan.
     directory = os.path.dirname(mdl_path) or "."
     wanted = os.path.basename(candidate).lower()
     try:
@@ -164,17 +166,6 @@ def _find_texture_mdl(mdl_path: str):
         pass
 
     return None
-
-
-def is_goldsrc_anim_lib(path: str) -> bool:
-    # External GoldSrc sequence libraries (e.g. HD pack *01.mdl files
-    # referenced by the base model, such as models\agrunt01.mdl) use the
-    # IDSQ magic instead of IDST. They hold animation data only.
-    try:
-        with open(path, "rb") as handle:
-            return handle.read(4) == b"IDSQ"
-    except OSError:
-        return False
 
 
 def _is_alpha_mdl(data: bytes, version: int) -> bool:
@@ -263,8 +254,7 @@ def _alpha_seq_descs(data: bytes, numseq: int, seqindex: int) -> list:
     return descs
 
 
-def _alpha_track_quad_ok(data: bytes, quad_at: int, numframes: int,
-                           bind0: tuple | None = None) -> bool:
+def _alpha_track_quad_ok(data: bytes, quad_at: int, numframes: int) -> bool:
     # Structural check only: counts in range, offsets inside the file,
     # first record frame sane. Deliberately NOT bind-anchored: walk and
     # shootgun frame0 legitimately differ from the seq0 bind pose (root
@@ -314,18 +304,16 @@ def _alpha_track_quad_ok(data: bytes, quad_at: int, numframes: int,
 
 
 def _alpha_track_block(data: bytes, animindex: int, numbones: int,
-                       numframes: int, bind0: tuple | None = None):
+                       numframes: int):
     # Returns per-bone ((frame, pos) list, (frame, rot-radians) list).
     # animindex is the +92 track base (event/pivot blocks live at +44 /
     # +60 and must not be decoded as bone headers). Frame numbers are
     # kept: sparse tracks (e.g. polyrobo walk rot: 19 keys over 85
     # frames) hold by frame, not by record index.
-    identity_pos = (0.0, 0.0, 0.0)
-    identity_rot = (0.0, 0.0, 0.0)
     tracks = [([], []) for _ in range(numbones)]
     base = animindex
     if base <= 0 or base >= len(data):
-        return tracks, identity_pos, identity_rot
+        return tracks
     # Safety net: if the base looks structurally wrong (truncated file),
     # try nearby 16-byte alignments instead of freezing at the origin.
     if not _alpha_track_quad_ok(data, base, numframes):
@@ -336,7 +324,7 @@ def _alpha_track_block(data: bytes, animindex: int, numbones: int,
                 base = cand
                 break
     if base <= 0 or base >= len(data):
-        return tracks, identity_pos, identity_rot
+        return tracks
     for i in range(numbones):
         try:
             pos_count, pos_offset, rot_count, rot_offset = struct.unpack_from(
@@ -375,12 +363,12 @@ def _alpha_track_block(data: bytes, animindex: int, numbones: int,
                          tuple(v * math.pi / 180.0 for v in degs))
                     )
         tracks[i] = (pos_recs, rot_recs)
-    return tracks, identity_pos, identity_rot
+    return tracks
 
 
 def _sample_alpha_track(recs, frame, fallback):
     # recs: list of (rec_frame, value) sorted by rec_frame. Hold the
-    # last key <= frame; before the first key hold the first value;
+    # last key <= frame. Before the first key hold the first value.
     # past the last key hold the last value. Sparse rot tracks (19 keys
     # over 85 frames) therefore spread correctly instead of playing in
     # the first N frames and freezing.
@@ -405,9 +393,8 @@ def _alpha_animation(data: bytes, numbones: int, numseq: int, seqindex: int):
     clips = []
     descs = _alpha_seq_descs(data, numseq, seqindex)
     if descs:
-        first_tracks, _, _ = _alpha_track_block(
+        first_tracks = _alpha_track_block(
             data, descs[0]["animindex"], numbones, descs[0]["numframes"],
-            None,
         )
         for i in range(numbones):
             pos_recs, rot_recs = first_tracks[i]
@@ -416,7 +403,7 @@ def _alpha_animation(data: bytes, numbones: int, numseq: int, seqindex: int):
                 rot_recs[0][1] if rot_recs else identity[1],
             )
     for desc in descs:
-        tracks, _, _ = _alpha_track_block(
+        tracks = _alpha_track_block(
             data, desc["animindex"], numbones, desc["numframes"]
         )
         frames = []
@@ -539,7 +526,7 @@ def _parse_alpha_mdl(data: bytes) -> SmdModel:
         (
             _length, numbones, boneindex,
             _numseqgroups, _seqgroupindex,
-            numseq, _seqindex,
+            numseq, seqindex,
             numtextures, textureindex,
             _texturedataindex,
             numskinref, numskinfamilies, skinindex,
@@ -565,7 +552,7 @@ def _parse_alpha_mdl(data: bytes) -> SmdModel:
     texture_entries = _load_textures(data, numtextures, textureindex)
 
     bind_transforms, alpha_clips = _alpha_animation(
-        data, numbones, numseq, _seqindex,
+        data, numbones, numseq, seqindex,
     )
 
     bones = []
@@ -582,32 +569,9 @@ def _parse_alpha_mdl(data: bytes) -> SmdModel:
     if not bones:
         raise ValueError("Alpha MDL has no bones")
 
-    world_matrices = {}
+    world_matrices = _bone_world_matrices(bones, bind_transforms)
 
-    def _bone_world(bone_id):
-        if bone_id in world_matrices:
-            return world_matrices[bone_id]
-        parent_id = bones[bone_id].parent_id
-        if 0 <= parent_id < len(bones) and parent_id != bone_id:
-            parent_matrix = _bone_world(parent_id)
-        else:
-            parent_matrix = identity_matrix()
-        matrix = multiply_matrices(
-            parent_matrix, local_transform_matrix(bind_transforms[bone_id])
-        )
-        world_matrices[bone_id] = matrix
-        return matrix
-
-    for i in range(len(bones)):
-        _bone_world(i)
-
-    skin_table = []
-    if numskinref > 0 and numskinfamilies > 0 and 0 < skinindex < len(data):
-        total = numskinref * numskinfamilies
-        if 0 < total <= 4096 and skinindex + total * 2 <= len(data):
-            skin_table = list(
-                struct.unpack_from(f"<{total}h", data, skinindex)[:numskinref]
-            )
+    skin_table = _read_skin_table(data, numskinref, numskinfamilies, skinindex)
 
     model = SmdModel(version=6, bones=bones)
     if alpha_clips:
@@ -688,7 +652,7 @@ def _parse_alpha_mdl(data: bytes) -> SmdModel:
                 continue
 
             # Per-sequence frame headers (28 bytes each) hold the actual
-            # vertex/normal pools; every frame reuses the same pools for
+            # vertex/normal pools. Every frame reuses the same pools for
             # these static alpha models, so the first valid one wins.
             vertindex = None
             normindex = None
@@ -764,18 +728,10 @@ def _parse_alpha_mdl(data: bytes) -> SmdModel:
                     texture_id
                 ]
 
-                if tex_name not in embedded_textures and tex_w > 0 and tex_h > 0:
-                    try:
-                        embedded_textures[tex_name] = _decode_texture(
-                            data,
-                            tex_w,
-                            tex_h,
-                            tex_pix,
-                            bool(tex_flags & STUDIO_NF_MASKED),
-                        )
-                        texture_flags[tex_name] = tex_flags
-                    except (ValueError, struct.error):
-                        pass
+                _decode_embedded_texture(
+                    data, tex_name, tex_flags, tex_w, tex_h, tex_pix,
+                    embedded_textures, texture_flags,
+                )
 
                 for t_i in range(numtris):
                     t_offset = triindex + t_i * 24
@@ -785,34 +741,13 @@ def _parse_alpha_mdl(data: bytes) -> SmdModel:
                     for c in range(3):
                         base = t_offset + c * 8
                         vert_i, norm_i, s, t = struct.unpack_from("<4H", data, base)
-                        if vert_i >= numverts or norm_i >= numnorms:
+                        smd_idx = _append_corner(
+                            vertices, vert_bones, model_positions, model_normals,
+                            vert_i, norm_i, s, t, tex_w, tex_h, numverts, numnorms,
+                        )
+                        if smd_idx is None:
                             valid = False
                             break
-                        bone_id = vert_bones[vert_i]
-                        position = (
-                            float(model_positions[vert_i][0]),
-                            float(model_positions[vert_i][1]),
-                            float(model_positions[vert_i][2]),
-                        )
-                        normal = (
-                            float(model_normals[norm_i][0]),
-                            float(model_normals[norm_i][1]),
-                            float(model_normals[norm_i][2]),
-                        )
-                        uv = (
-                            s / tex_w if tex_w else 0.0,
-                            t / tex_h if tex_h else 0.0,
-                        )
-                        smd_idx = len(vertices)
-                        vertices.append(
-                            SmdVertex(
-                                parent_bone=bone_id,
-                                position=position,
-                                normal=normal,
-                                uv=uv,
-                                links=[(bone_id, 1.0)],
-                            )
-                        )
                         smd_indices.append(smd_idx)
 
                     if valid and len(smd_indices) == 3:
@@ -984,7 +919,7 @@ def _retail_seq_descs(data: bytes, numseq: int, seqindex: int):
 
 def _retail_seq_groups(data: bytes, numseqgroups: int, seqgroupindex: int):
     # mstudioseqgroup_t is 104 bytes. The name field points at an IDSQ
-    # companion; the two trailing integers are legacy cache fields.
+    # companion. The two trailing integers are legacy cache fields.
     groups = {}
     if numseqgroups < 1 or seqgroupindex <= 0:
         return groups
@@ -1388,6 +1323,8 @@ def _load_textures(texture_data: bytes, numtextures: int, textureindex: int):
 
     for i in range(numtextures):
         offset = textureindex + i * 80
+        if offset < 0 or offset + 80 > len(texture_data):
+            raise ValueError("GoldSrc texture table overruns the file")
         raw_name, flags, width, height, pix = struct.unpack_from(
             "<64s4i", texture_data, offset
         )
@@ -1398,7 +1335,11 @@ def _load_textures(texture_data: bytes, numtextures: int, textureindex: int):
 
 
 def _decode_texture(texture_data: bytes, width, height, pix, masked):
+    if width <= 0 or height <= 0 or pix < 0:
+        raise ValueError("GoldSrc texture has bad dimensions")
     count = width * height
+    if pix + count + 768 > len(texture_data):
+        raise ValueError("GoldSrc texture data overruns the file")
 
     indices = np.frombuffer(texture_data, np.uint8, count, pix).reshape(height, width)
     palette = np.frombuffer(texture_data, np.uint8, 768, pix + count).reshape(256, 3)
@@ -1411,6 +1352,103 @@ def _decode_texture(texture_data: bytes, width, height, pix, masked):
         rgba[indices == TRANSPARENT_INDEX, 3] = 0
 
     return rgba
+
+
+def _bone_world_matrices(bones, bind_transforms):
+    """World matrices for a GoldSrc bind pose, with cycle protection.
+
+    Parent cycles in corrupt data fall back to identity for the
+    cycle instead of recursing forever.
+    """
+    world_matrices = {}
+    visiting = set()
+
+    def compute(bone_id):
+        if bone_id in world_matrices:
+            return world_matrices[bone_id]
+        if bone_id in visiting:
+            return identity_matrix()
+        visiting.add(bone_id)
+        parent_id = bones[bone_id].parent_id
+        if 0 <= parent_id < len(bones) and parent_id != bone_id:
+            parent_matrix = compute(parent_id)
+        else:
+            parent_matrix = identity_matrix()
+        matrix = multiply_matrices(
+            parent_matrix, local_transform_matrix(bind_transforms[bone_id])
+        )
+        world_matrices[bone_id] = matrix
+        visiting.discard(bone_id)
+        return matrix
+
+    for i in range(len(bones)):
+        compute(i)
+    return world_matrices
+
+
+def _read_skin_table(data, numskinref, numskinfamilies, skinindex):
+    """Family-0 skin replacement table, capped and bounds-checked."""
+    total = max(0, min(int(numskinref), 4096)) * max(0, min(int(numskinfamilies), 4096))
+    if total <= 0 or total > 4096:
+        return []
+    if not (0 < skinindex and skinindex + total * 2 <= len(data)):
+        return []
+    return list(struct.unpack_from(f"<{total}h", data, skinindex)[:numskinref])
+
+
+def _decode_embedded_texture(texture_data, tex_name, tex_flags, tex_w, tex_h, tex_pix,
+                               embedded_textures, texture_flags):
+    """Decode one embedded texture into the shared caches, once per name.
+
+    Failures are swallowed on purpose: a corrupt embedded texture
+    must not abort the whole model load.
+    """
+    if tex_name in embedded_textures or tex_w <= 0 or tex_h <= 0:
+        return
+    try:
+        embedded_textures[tex_name] = _decode_texture(
+            texture_data,
+            tex_w,
+            tex_h,
+            tex_pix,
+            bool(tex_flags & STUDIO_NF_MASKED),
+        )
+        texture_flags[tex_name] = tex_flags
+    except (ValueError, struct.error):
+        pass
+
+
+def _append_corner(vertices, vert_bones, model_positions, model_normals,
+                   vert_i, norm_i, s, t, tex_w, tex_h, numverts, numnorms):
+    """Append one GoldSrc corner as an SmdVertex; return its index or None."""
+    if vert_i >= numverts or norm_i >= numnorms:
+        return None
+    bone_id = vert_bones[vert_i]
+    position = (
+        float(model_positions[vert_i][0]),
+        float(model_positions[vert_i][1]),
+        float(model_positions[vert_i][2]),
+    )
+    normal = (
+        float(model_normals[norm_i][0]),
+        float(model_normals[norm_i][1]),
+        float(model_normals[norm_i][2]),
+    )
+    uv = (
+        s / tex_w if tex_w else 0.0,
+        t / tex_h if tex_h else 0.0,
+    )
+    smd_idx = len(vertices)
+    vertices.append(
+        SmdVertex(
+            parent_bone=bone_id,
+            position=position,
+            normal=normal,
+            uv=uv,
+            links=[(bone_id, 1.0)],
+        )
+    )
+    return smd_idx
 
 
 def parse_hlmdl(mdl_path: str) -> SmdModel:
@@ -1444,9 +1482,20 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
         numseqgroups, seqgroupindex,
     ) = struct.unpack_from("<10i", data, 140)
 
+    # Clamp header counts like the alpha path does, so a corrupt or
+    # truncated file fails as ValueError instead of struct.error.
+    numbones = max(0, min(int(numbones), 4096))
+    numbonecontrollers = max(0, min(int(numbonecontrollers), 4096))
+    numseq = max(0, min(int(numseq), 4096))
+    numseqgroups = max(0, min(int(numseqgroups), 4096))
+
     numtextures, textureindex, texturedataindex = struct.unpack_from("<3i", data, 180)
     numskinref, numskinfamilies, skinindex = struct.unpack_from("<3i", data, 192)
     numbodyparts, bodypartindex = struct.unpack_from("<2i", data, 204)
+    numtextures = max(0, min(int(numtextures), 4096))
+    numskinref = max(0, min(int(numskinref), 4096))
+    numskinfamilies = max(0, min(int(numskinfamilies), 4096))
+    numbodyparts = max(0, min(int(numbodyparts), 256))
 
     texture_data = data
     if numtextures == 0 or textureindex == 0:
@@ -1456,6 +1505,7 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
         with open(companion, "rb") as handle:
             texture_data = handle.read()
         numtextures, textureindex, _ = struct.unpack_from("<3i", texture_data, 180)
+        numtextures = max(0, min(int(numtextures), 4096))
 
     texture_entries = _load_textures(texture_data, numtextures, textureindex)
     controllers = _parse_bone_controllers(
@@ -1468,6 +1518,8 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
 
     for i in range(numbones):
         b_offset = boneindex + i * 112
+        if b_offset < 0 or b_offset + 112 > len(data):
+            raise ValueError("GoldSrc bone table overruns the file")
         raw_name, parent = struct.unpack_from("<32si", data, b_offset)
         pos = struct.unpack_from("<3f", data, b_offset + 64)
         rot = struct.unpack_from("<3f", data, b_offset + 76)
@@ -1481,37 +1533,12 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
         bind_transforms[i] = (pos, rot)
         bone_scales[i] = tuple(float(s) for s in scales)
 
-    # GoldSrc stores vertices and normals in bone-local space; the engine
+    # GoldSrc stores vertices and normals in bone-local space. The engine
     # transforms each by its bone matrix at render time. Bake the bind pose
     # world matrices in so the mesh renders as-is.
-    world_matrices = {}
+    world_matrices = _bone_world_matrices(bones, bind_transforms)
 
-    def _bone_world(bone_id):
-        if bone_id in world_matrices:
-            return world_matrices[bone_id]
-
-        parent_id = bones[bone_id].parent_id
-        if 0 <= parent_id < numbones and parent_id != bone_id:
-            parent_matrix = _bone_world(parent_id)
-        else:
-            parent_matrix = identity_matrix()
-
-        matrix = multiply_matrices(
-            parent_matrix, local_transform_matrix(bind_transforms[bone_id])
-        )
-        world_matrices[bone_id] = matrix
-        return matrix
-
-    for i in range(numbones):
-        _bone_world(i)
-
-    skin_table = []
-    if numskinref > 0 and numskinfamilies > 0 and 0 < skinindex < len(data):
-        total = numskinref * numskinfamilies
-        if skinindex + total * 2 <= len(data):
-            skin_table = list(
-                struct.unpack_from(f"<{total}h", data, skinindex)[:numskinref]
-            )
+    skin_table = _read_skin_table(data, numskinref, numskinfamilies, skinindex)
 
     model = SmdModel(version=1, bones=bones)
     model.frames = [SmdFrame(time=0, transforms=bind_transforms)]
@@ -1525,16 +1552,19 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
 
     for bp_i in range(numbodyparts):
         bp_offset = bodypartindex + bp_i * 76
+        if bp_offset < 0 or bp_offset + 76 > len(data):
+            raise ValueError("GoldSrc bodypart table overruns the file")
         raw_bp_name, nummodels, _base, modelindex = struct.unpack_from(
             "<64s3i", data, bp_offset
         )
+        nummodels = max(0, min(int(nummodels), 256))
         bp_name = _read_name(raw_bp_name) or f"bodypart_{bp_i}"
         options = []
 
-        bp_tris = 0
-
         for m_i in range(nummodels):
             m_offset = modelindex + m_i * 112
+            if m_offset < 0 or m_offset + 112 > len(data):
+                raise ValueError("GoldSrc model table overruns the file")
             (
                 raw_m_name,
                 _type,
@@ -1548,6 +1578,9 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
                 norminfoindex,
                 normindex,
             ) = struct.unpack_from("<64sif8i", data, m_offset)
+            nummesh = max(0, min(int(nummesh), 4096))
+            numverts = max(0, min(int(numverts), 1_000_000))
+            numnorms = max(0, min(int(numnorms), 1_000_000))
 
             m_name = _read_name(raw_m_name) or f"option_{m_i}"
             vertex_start = len(vertices)
@@ -1565,6 +1598,11 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
                 )
                 continue
 
+            if vertindex < 0 or vertindex + numverts * 12 > len(data):
+                raise ValueError("GoldSrc vertex data overruns the file")
+            if numnorms > 0 and (normindex < 0 or normindex + numnorms * 12 > len(data)):
+                raise ValueError("GoldSrc normal data overruns the file")
+
             vert_bones = data[vertinfoindex : vertinfoindex + numverts]
             norm_bones = data[norminfoindex : norminfoindex + numnorms]
 
@@ -1575,13 +1613,20 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
                 data, np.float32, numnorms * 3, normindex
             ).reshape(numnorms, 3)
 
+            _identity = identity_matrix()
+
+            def _safe_world(bone_byte):
+                if 0 <= bone_byte < numbones:
+                    return world_matrices[bone_byte]
+                return _identity
+
             model_positions = [
-                transform_point(world_matrices[vert_bones[vi]], positions[vi])
+                transform_point(_safe_world(vert_bones[vi]), positions[vi])
                 for vi in range(numverts)
             ]
             model_normals = [
                 transform_vector(
-                    world_matrices[norm_bones[ni] if ni < len(norm_bones) else 0],
+                    _safe_world(norm_bones[ni] if ni < len(norm_bones) else 0),
                     normals[ni],
                 )
                 for ni in range(numnorms)
@@ -1589,9 +1634,12 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
 
             for mesh_i in range(nummesh):
                 mesh_offset = meshindex + mesh_i * 20
+                if mesh_offset < 0 or mesh_offset + 20 > len(data):
+                    break
                 numtris, triindex, skinref = struct.unpack_from(
                     "<3i", data, mesh_offset
                 )
+                numtris = max(0, min(int(numtris), 1_000_000))
 
                 texture_id = skinref
                 if skin_table and 0 <= skinref < len(skin_table):
@@ -1604,26 +1652,19 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
                     texture_id
                 ]
 
-                if tex_name not in embedded_textures and tex_w > 0 and tex_h > 0:
-                    try:
-                        embedded_textures[tex_name] = _decode_texture(
-                            texture_data,
-                            tex_w,
-                            tex_h,
-                            tex_pix,
-                            bool(tex_flags & STUDIO_NF_MASKED),
-                        )
-
-                        texture_flags[tex_name] = tex_flags
-                    except (ValueError, struct.error):
-                        pass
+                _decode_embedded_texture(
+                    texture_data, tex_name, tex_flags, tex_w, tex_h, tex_pix,
+                    embedded_textures, texture_flags,
+                )
 
                 pos = triindex
                 tris_made = 0
 
-                # numtris is the mesh's triangle count; the stream holds
+                # numtris is the mesh's triangle count. The stream holds
                 # strip/fan sequences until that many triangles are produced.
                 while tris_made < numtris:
+                    if pos < 0 or pos + 2 > len(data):
+                        break
                     (count_raw,) = struct.unpack_from("<h", data, pos)
                     pos += 2
 
@@ -1631,6 +1672,8 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
                     if count < 3:
                         break
 
+                    if pos + count * 8 > len(data):
+                        break
                     tv = struct.unpack_from(f"<{count * 4}H", data, pos)
                     pos += count * 8
 
@@ -1659,36 +1702,12 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
                         smd_indices = []
 
                         for vert_i, norm_i, s, t in tri:
-                            if vert_i >= numverts or norm_i >= numnorms:
-                                continue
-
-                            bone_id = vert_bones[vert_i]
-                            position = (
-                                float(model_positions[vert_i][0]),
-                                float(model_positions[vert_i][1]),
-                                float(model_positions[vert_i][2]),
+                            smd_idx = _append_corner(
+                                vertices, vert_bones, model_positions, model_normals,
+                                vert_i, norm_i, s, t, tex_w, tex_h, numverts, numnorms,
                             )
-                            normal = (
-                                float(model_normals[norm_i][0]),
-                                float(model_normals[norm_i][1]),
-                                float(model_normals[norm_i][2]),
-                            )
-                            uv = (
-                                s / tex_w if tex_w else 0.0,
-                                t / tex_h if tex_h else 0.0,
-                            )
-
-                            smd_idx = len(vertices)
-                            vertices.append(
-                                SmdVertex(
-                                    parent_bone=bone_id,
-                                    position=position,
-                                    normal=normal,
-                                    uv=uv,
-                                    links=[(bone_id, 1.0)],
-                                )
-                            )
-                            smd_indices.append(smd_idx)
+                            if smd_idx is not None:
+                                smd_indices.append(smd_idx)
 
                         if len(smd_indices) == 3:
                             triangles.append(
@@ -1699,7 +1718,6 @@ def parse_hlmdl(mdl_path: str) -> SmdModel:
                             )
                             tris_made += 1
 
-                bp_tris += tris_made
 
             options.append(
                 {

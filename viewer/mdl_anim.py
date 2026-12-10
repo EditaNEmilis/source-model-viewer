@@ -7,7 +7,8 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from viewer.skeleton import quat_to_euler
+from viewer.mdl_parser import _read_cstring
+from viewer.skeleton import quat_from_euler, quat_to_euler
 from viewer.smd_parser import SmdBone, SmdFrame, SmdModel
 
 
@@ -45,49 +46,12 @@ MAX_SAFE_FRAMES = 100000
 MAX_SAFE_BONES = 4096
 
 
-def _read_cstring(data: bytes, offset: int) -> str:
-    if offset < 0 or offset >= len(data):
-        return ""
-    end = data.find(b"\x00", offset)
-    if end < 0:
-        return data[offset:].decode("latin-1", errors="ignore").strip()
-    return data[offset:end].decode("latin-1", errors="ignore").strip()
-
-
-### Quaternion helpers (matching skeleton.euler_to_matrix: Rz * Ry * Rx) ###
-
-def quat_from_euler(euler) -> Quat:
-    rx, ry, rz = euler
-
-    cx = math.cos(rx * 0.5)
-    sx = math.sin(rx * 0.5)
-    cy = math.cos(ry * 0.5)
-    sy = math.sin(ry * 0.5)
-    cz = math.cos(rz * 0.5)
-    sz = math.sin(rz * 0.5)
-
-    qx = (sx, 0.0, 0.0, cx)
-    qy = (0.0, sy, 0.0, cy)
-    qz = (0.0, 0.0, sz, cz)
-
-    return quat_mul(quat_mul(qz, qy), qx)
-
-
-def quat_mul(a: Quat, b: Quat) -> Quat:
-    ax, ay, az, aw = a
-    bx, by, bz, bw = b
-
-    return (
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-        aw * bw - ax * bx - ay * by - az * bz,
-    )
-
-
 ### Compressed value decoding ###
 
 def _decode_quat64(raw: bytes) -> Quat:
+    # Short reads return identity: callers slice at exactly the
+    # offsets where EOF-truncated data occurs, and identity keeps
+    # the bone at bind orientation instead of collapsing it.
     if len(raw) < 8:
         return (0.0, 0.0, 0.0, 1.0)
 
@@ -108,6 +72,7 @@ def _decode_quat64(raw: bytes) -> Quat:
 
 
 def _decode_quat48(raw: bytes) -> Quat:
+    # Short reads return identity, same contract as _decode_quat64.
     if len(raw) < 6:
         return (0.0, 0.0, 0.0, 1.0)
 
@@ -128,6 +93,9 @@ def _decode_quat48(raw: bytes) -> Quat:
 
 
 def _decode_vector48(raw: bytes) -> Tuple[float, float, float]:
+    # Short reads return the origin; under DELTA that collapses the
+    # position to the origin for that frame, matching the short-read
+    # contract of the quaternion decoders above.
     if len(raw) < 6:
         return (0.0, 0.0, 0.0)
     values = np.frombuffer(raw[:6], dtype="<f2").astype(np.float32)
@@ -403,6 +371,11 @@ class _AnimSource:
 
         if self.ani_data is None or self.block_count == 0:
             return None
+        # NOTE (unverified): ids may run 1..block_count over a
+        # block_count-entry table, which would make the last block
+        # unreachable here. Needs a sample whose final block is used
+        # before changing the boundary. The local-copy fallback in
+        # _build_clip_from_desc covers most such cases meanwhile.
         if animblock >= self.block_count:
             return None
 
@@ -413,7 +386,7 @@ class _AnimSource:
         )
 
         # Table entries may reference the .ani directly or relative to the
-        # end of its 408 byte pseudo header; probe both.
+        # end of its 408 byte pseudo header. Probe both.
         for cand in (entry, entry + ANI_HEADER_SIZE, entry - ANI_HEADER_SIZE):
             if 0 <= cand < len(self.ani_data) and _plausible_bone_list(self.ani_data, cand):
                 return (self.ani_data, cand)
@@ -439,7 +412,7 @@ class _BoneEntry:
 def _parse_bone_list(buf: bytes, start: int, limit_entries: int = MAX_SAFE_BONES) -> List[_BoneEntry]:
     """Walk the mstudioanim_t header chain.
 
-    Each 4 byte header is {bone, flags, nextoffset}; the animation data for
+    Each 4 byte header is {bone, flags, nextoffset}. The animation data for
     that bone starts immediately after the header and ``nextoffset`` points
     to the next header (zero ends the chain).
     """
@@ -467,7 +440,6 @@ def _eval_bone(
     frame: int,
     num_frames: int,
     source: _AnimSource,
-    animblock: int,
     bind_pos: Tuple[float, float, float],
     bind_quat: Quat,
 ) -> Optional[Tuple[Tuple[float, float, float], Quat]]:
@@ -619,6 +591,10 @@ def read_include_model_paths(data: bytes) -> List[str]:
 
             # Real include tables resolve to model files; other header slots
             # can accidentally validate against unrelated name tables.
+            # NOTE: the fallback below accepts a zero-score table when
+            # nothing scored better. Requiring score == count is the
+            # safer rule, but needs a sample confirming no real table
+            # scores below count before tightening it.
             score = sum(1 for p in paths if p.lower().endswith((".mdl", ".ani")))
             if score == count:
                 return paths
@@ -740,7 +716,6 @@ def _iter_anims(data: bytes):
 
         yield {
             "offset": desc_offset,
-            "baseptr": baseptr,
             "name": _read_cstring(data, desc_offset + name_offset),
             "fps": fps,
             "flags": flags,
@@ -903,12 +878,11 @@ def _build_clip_from_desc(
     animindex = desc["animindex"]
     animblock = desc["animblock"]
 
-    def build(buffer, data_start, block):
+    def build(buffer, data_start):
         model = _build_clip(
             buffer,
             data_start,
             source,
-            block,
             num_frames,
             bones,
             base_transforms,
@@ -923,7 +897,7 @@ def _build_clip_from_desc(
         if animindex == 0:
             return None
         # Local animation data sits at animindex bytes from the animdesc.
-        return build(data, desc["offset"] + animindex, 0)
+        return build(data, desc["offset"] + animindex)
 
     if animblock > 0:
         # Demand-loaded blocks: animindex is relative to the block start,
@@ -931,7 +905,7 @@ def _build_clip_from_desc(
         resolved = source.resolve_block(animblock)
         if resolved is not None:
             buffer, block_start = resolved
-            model = build(buffer, block_start + max(0, animindex), animblock)
+            model = build(buffer, block_start + max(0, animindex))
             if model is not None:
                 return model
 
@@ -939,7 +913,7 @@ def _build_clip_from_desc(
         # a bone list (some layered gesture/pose files keep a local copy at
         # the animation description instead).
         if animindex > 0:
-            model = build(data, desc["offset"] + animindex, animblock)
+            model = build(data, desc["offset"] + animindex)
             if model is not None:
                 model.metadata["fallback"] = True
                 return model
@@ -959,6 +933,8 @@ def extract_mdl_animations(
     A sequence with several blends uses its first blend for the clip. Models
     without a usable sequence table fall back to the animation descriptions.
     """
+    if len(data) < 8:
+        return []
     magic, version = struct.unpack_from("<2i", data, 0)
     if magic != 0x54534449 or version < 25:
         return []
@@ -1129,7 +1105,6 @@ def _build_clip(
     buf: bytes,
     data_start: int,
     source: _AnimSource,
-    animblock: int,
     num_frames: int,
     bones: List[SmdBone],
     base_transforms: Dict[int, Transform],
@@ -1164,7 +1139,7 @@ def _build_clip(
 
         for entry in entries:
             bind_pos, bind_quat = binds_for(entry.bone_id)
-            result = _eval_bone(entry, frame_index, num_frames, source, animblock, bind_pos, bind_quat)
+            result = _eval_bone(entry, frame_index, num_frames, source, bind_pos, bind_quat)
             if result is None:
                 continue
             position, quat = result

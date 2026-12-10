@@ -41,90 +41,6 @@ def is_vmdl_c_file(path: str) -> bool:
         return False
 
 
-def read_vmdl_c_info(path: str) -> dict:
-    """Best-effort inventory of a Source 2 compiled model (.vmdl_c).
-
-    Parses only the resource block table (exact) plus plain-text
-    references inside the RERL/REDI/DATA/MDAT blocks (material paths,
-    mesh markers). Vertex/index buffers (MBUF) and the KV3 payloads
-    still need a real KV3 + VBIB decoder before geometry can load, so
-    counts derived from binary markers are reported as estimates.
-    """
-    import re
-
-    with open(path, "rb") as handle:
-        data = handle.read()
-
-    if len(data) < 32 or data[16:20] != b"MRPH":
-        raise MdlParseError("Not a Source 2 compiled resource file")
-
-    blocks = {}
-    for i in range(8):
-        off = 16 + i * 12
-        if off + 12 > len(data):
-            break
-        tag = data[off:off + 4].decode("ascii", errors="replace")
-        boff, bsize = struct.unpack_from("<2I", data, off + 4)
-        if 0 <= boff < len(data) and 0 < bsize <= len(data):
-            blocks[tag] = {"offset": boff, "size": min(bsize, len(data) - boff)}
-
-    def _block_strings(tag: str):
-        entry = blocks.get(tag)
-        if not entry:
-            return []
-        seg = data[entry["offset"]:entry["offset"] + entry["size"]]
-        return [
-            m.group(0).decode("utf-8", errors="replace")
-            for m in re.finditer(rb"[ -~]{5,}", seg)
-        ]
-
-    rerl_strings = _block_strings("RERL")
-    materials = sorted({s for s in rerl_strings if s.endswith(".vmat")})
-
-    redi_strings = _block_strings("REDI")
-    sources = sorted({
-        s for s in redi_strings
-        if s.endswith((".vmdl", ".dmx", ".vmdl_prefab"))
-    })
-
-    mdat_raw = b""
-    if "MDAT" in blocks:
-        entry = blocks["MDAT"]
-        mdat_raw = data[entry["offset"]:entry["offset"] + entry["size"]]
-
-    model_name = ""
-    for s in _block_strings("DATA"):
-        if s.endswith(".vmdl"):
-            model_name = s
-            break
-
-    return {
-        "file_size": len(data),
-        "blocks": blocks,
-        "model_name": model_name,
-        "materials": materials,
-        "source_refs": sources,
-        "mesh_count_estimate": mdat_raw.count(b"CRenderMesh"),
-        "drawcall_count_estimate": len(
-            re.findall(rb"drawCall", mdat_raw)
-        ),
-        "data_string_count": len(_block_strings("DATA")),
-        # Measured MBUF layout on the sample file (offsets relative to
-        # the MBUF block start; see viewer/temp/mds notes). Float-like
-        # regions show u16-block maxima near 65535, index-like regions
-        # stay below ~23200. Positions are NOT plain f32 triples at
-        # these region starts, so a VBIB declaration parser is still
-        # required before geometry can be decoded.
-        "mbuf_map_measured": {
-            "float_like_a": {"range": [0, 335871], "u16_block_max": "~65535"},
-            "index_like_b": {"range": [335872, 471039], "u16_max": 22340},
-            "float_like_c": {"range": [471040, 629759], "u16_block_max": "~65535"},
-            "index_like_d": {"range": [629760, 683775], "u16_max": 5664},
-            "float_like_e": {"range": [683776, 704995], "u16_block_max": "~65535"},
-        },
-    }
-
-
 def _read_cstring(data: bytes, offset: int) -> str:
     if offset < 0 or offset >= len(data):
         return ""
@@ -156,7 +72,7 @@ def _find_companion_file(base_path: str, extensions: List[str]) -> Optional[str]
     return None
 
 
-def _parse_vvd(vvd_path: str, expected_checksum: int) -> List[Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float], List[Tuple[int, float]]]]:
+def _parse_vvd(vvd_path: str) -> List[Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float], List[Tuple[int, float]]]]:
     with open(vvd_path, "rb") as f:
         data = f.read()
 
@@ -168,14 +84,14 @@ def _parse_vvd(vvd_path: str, expected_checksum: int) -> List[Tuple[Tuple[float,
         raise MdlParseError(f"Invalid VVD magic header: {magic:#x}")
 
     lod_vertex_counts = struct.unpack_from("<8i", data, 16)
-    num_fixups, fixup_table_start, vertex_data_start, tangent_data_start = struct.unpack_from("<4i", data, 48)
+    num_fixups, fixup_table_start, vertex_data_start, _tangent_data_start = struct.unpack_from("<4i", data, 48)
 
     lod0_count = max(0, lod_vertex_counts[0])
 
     # Vertex pool ordering depends on how the compiler emitted fixups:
     # - When the lod 0 runs cover every vertex of the lod, they define the
     #   output order directly (classic layout).
-    # - Newer compilers interleave runs of every lod; there the concatenation
+    # - Newer compilers interleave runs of every lod. There the concatenation
     #   of ALL runs in file order defines the pool order.
     # - Anything else falls back to reading the pool in original order.
     fixup_runs = []
@@ -201,13 +117,9 @@ def _parse_vvd(vvd_path: str, expected_checksum: int) -> List[Tuple[Tuple[float,
             return data[offset:offset + 48]
         return None
 
-    if fixup_runs and fixed_lod0_total == lod0_count:
-        for source_vert_id, num_verts in fixup_runs:
-            for v in range(num_verts):
-                raw = _read_raw_vert(source_vert_id + v)
-                if raw is not None:
-                    resolved_vertices.append(raw)
-    elif fixup_runs and fixed_all_total == lod0_count:
+    if fixup_runs and (fixed_lod0_total == lod0_count or fixed_all_total == lod0_count):
+        # Either the lod0 runs or all runs cover the lod. Both cases
+        # define the pool order by concatenating runs in file order.
         for source_vert_id, num_verts in fixup_runs:
             for v in range(num_verts):
                 raw = _read_raw_vert(source_vert_id + v)
@@ -223,7 +135,7 @@ def _parse_vvd(vvd_path: str, expected_checksum: int) -> List[Tuple[Tuple[float,
     for raw in resolved_vertices:
         w0, w1, w2 = struct.unpack_from("<3f", raw, 0)
         b0, b1, b2 = struct.unpack_from("<3B", raw, 12)
-        numbones = struct.unpack_from("<B", raw, 15)[0]
+        numbones = min(3, struct.unpack_from("<B", raw, 15)[0])
         px, py, pz = struct.unpack_from("<3f", raw, 16)
         nx, ny, nz = struct.unpack_from("<3f", raw, 28)
         u, v = struct.unpack_from("<2f", raw, 40)
@@ -275,7 +187,7 @@ def _valid_vtx_group(vtx_data: bytes, gp: int, vert_limit: int) -> bool:
     """Check whether gp looks like a real VTX strip group header.
 
     Group layout: {numVerts, vertOffset, numIndices, indexOffset,
-    numStrips, stripOffset, flags}; vertex records are 9 bytes holding
+    numStrips, stripOffset, flags}. Vertex records are 9 bytes holding
     an original mesh vertex id at offset 4.
     """
     n = len(vtx_data)
@@ -415,6 +327,15 @@ def _decode_vtx_mesh_groups(vtx_data: bytes, mesh_pos: int, vert_limit: int):
             st_num_indices, st_index_offset, _, _, _, st_flags = struct.unpack_from(
                 "<4ihB", vtx_data, sp
             )
+
+            # A bogus strip header must not index past the group index
+            # buffer. Skip the strip instead of raising IndexError.
+            if (
+                st_num_indices <= 0
+                or st_index_offset < 0
+                or st_index_offset + st_num_indices > num_indices
+            ):
+                continue
 
             local = []
             if st_flags & 0x02:
@@ -663,7 +584,6 @@ BETA_BONE_STRIDE = 196
 BETA_MODEL_STRIDE_FALLBACK = 280
 BETA_MESH_STRIDE = 68
 BETA_VERTEX_STRIDE = 64
-BETA_ANIMDESC_SIZE = 56
 
 
 def _beta_rle_track(data: bytes, pos: int, numframes: int):
@@ -715,7 +635,7 @@ def _beta_perframe_track(data: bytes, pos: int, numframes: int):
     It is deliberately conservative and is only ever tried on clips that
     are otherwise static (see :func:`_beta_animation_clips`).  Recognition
     requires a leading record with valid == 1 and total >= numframes, plus
-    at least three records in the window carrying that signature; when
+    at least three records in the window carrying that signature. When
     that evidence is missing the helper returns None so the caller falls
     back to the normal RLE decoder (never hijack a real RLE stream).  Once
     a stream IS recognised, a malformed / out-of-range record marks the end
@@ -869,7 +789,7 @@ def _beta_zero_frac(data: bytes, run) -> float:
 
 def _beta_body_anchored(data: bytes, run, bind_pos) -> bool:
     # A body main owns legs/pelvis/spine (bones 0-14, never
-    # fingers) or is simply big; finger/gesture openers own
+    # fingers) or is simply big. Finger/gesture openers own
     # neither and start their own anim.
     if len(run) >= 21:
         return True
@@ -1003,13 +923,19 @@ def _beta_bind_pose(data: bytes, n: int, bones, boneindex: int, numbones: int):
 
 
 def _beta_bone_table(data: bytes, boneindex: int, numbones: int):
-    """(names, parents) from the bone records; blanks on failure."""
+    """(names, parents) from the bone records. Blanks on failure."""
     try:
         names, parents = [], []
         for i in range(numbones):
             b = boneindex + i * BETA_BONE_STRIDE
             ni, parent = struct.unpack_from("<2i", data, b)
+            if ni < 0 or b + ni >= len(data):
+                names.append("")
+                parents.append(parent)
+                continue
             end = data.find(b"\x00", b + ni, b + ni + 64)
+            if end < 0:
+                end = min(len(data), b + ni + 64)
             names.append(data[b + ni:end].decode("ascii", errors="replace"))
             parents.append(parent)
         return names, parents
@@ -1199,9 +1125,9 @@ def _beta_collect_entries(data: bytes, n: int, seq_blocks, block_for, i: int, mo
 def _beta_attribute_entries(data: bytes, raw_entries, bind_pos, numbones, bnames,
                             numframes=1, beta_len=None, diag=None):
     """Assign each raw entry a bone. Pass 1 matches entries carrying
-    their bone bind position (preferring previous bone + 1 on repeats);
-    pass 2 fills zero-base entries positionally from the run anchor;
-    pass 2b stacks leftover chain heads below their follower; the
+    their bone bind position (preferring previous bone + 1 on repeats).
+    pass 2 fills zero-base entries positionally from the run anchor.
+    pass 2b stacks leftover chain heads below their follower. The
     compact layout assigns full-body zero blocks by address slot.
 
     ``numframes`` / ``beta_len`` gate the short-run positional fallback
@@ -1366,7 +1292,7 @@ def _beta_decode_motion(data: bytes, raw_entries, entries, numframes,
     """Decode RLE rotation channels to {bone: [x|None, y|None, z|None]},
     with branch-cut unwrapping. Mutates taken (root claim).
 
-    ``track`` selects the per-channel stream decoder; the default is the
+    ``track`` selects the per-channel stream decoder. The default is the
     standard :func:`_beta_rle_track`.  :func:`_beta_animation_clips` passes
     :func:`_beta_alt_track` for the gated "recover static clip" pass.
     """
@@ -1517,7 +1443,7 @@ def _beta_group_blocks(data: bytes, n: int, count: int, table: int,
 
         def near_cont(run):
             # A contiguous third run (crouch spine tracks at the very
-            # next slot) continues a complete block; a following anim
+            # next slot) continues a complete block. A following anim
             # starts hundreds of slots later, past its own streams.
             if not cur:
                 return False
@@ -1527,7 +1453,7 @@ def _beta_group_blocks(data: bytes, n: int, count: int, table: int,
 
         for run in runs:
             if not cur:
-                # A trailing singleton never opens a block; orphans are
+                # A trailing singleton never opens a block. Orphans are
                 # dropped rather than consume an anim slot and shift
                 # every later anim by one.
                 if len(run) == 1 and _beta_is_singleton(data, run[0]):
@@ -1550,7 +1476,7 @@ def _beta_group_blocks(data: bytes, n: int, count: int, table: int,
                     and gap < 4096):
                 cur.append(run)
                 singles.add(run[0])
-                # Singletons trail their block; nothing attaches after.
+                # Singletons trail their block. Nothing attaches after.
                 close_cur()
                 cur = []
                 cur_bones = set()
@@ -1640,7 +1566,7 @@ def _beta_read_movements(data: bytes, record: int, numframes: int) -> list:
     return movements
 
 
-def _beta_animation_clips(mdl_path, data, bones, base_transforms):
+def _beta_animation_clips(data, bones):
     # HL2 beta (v37, 2002 leak branch) rotation decoder.
     #
     # Each 92 byte animation record is
@@ -1657,7 +1583,7 @@ def _beta_animation_clips(mdl_path, data, bones, base_transforms):
     #   [kind:int][base xyz floats][o1..o4:int entry-relative offsets]
     # where kind 3 starts a chain (pelvis root included) and kind 2
     # continues it. Each nonzero offset addresses one RLE rotation
-    # channel (x, y, z in order); a zero offset means the channel stays
+    # channel (x, y, z in order). A zero offset means the channel stays
     # at the bone bind rotation. Decoded angle =
     #   bind_euler + raw * bone_rot_scale
     # with bind euler at bone+44 and rot scales at bone+68 (196 byte
@@ -1667,7 +1593,7 @@ def _beta_animation_clips(mdl_path, data, bones, base_transforms):
     # which feed the shared Root Motion path.
     # Names come from single-animation sequences (explicit anim indices)
     # plus the leading run of the file's a_ name pool once it validates
-    # against those sequence names; anything else stays anim_N.
+    # against those sequence names. Anything else stays anim_N.
     # Returns (clips, found_table).
     n = len(data)
     if n < 0x400 or not bones:
@@ -1699,7 +1625,7 @@ def _beta_animation_clips(mdl_path, data, bones, base_transforms):
     # Pair records to blocks by exact stream length. Streams in a
     # block are tightly packed (each starts where the previous ends),
     # so bounding each RLE stream at the next stream's start yields
-    # its true frame count; the block length is the mode over its
+    # its true frame count. The block length is the mode over its
     # streams. Truncated longer blocks can no longer shadow a record
     # (their true length differs), orphans stay unconsumed, and a
     # backward repair grabs a skipped true block (E3talk's trails
@@ -1722,6 +1648,8 @@ def _beta_animation_clips(mdl_path, data, bones, base_transforms):
             motion = struct.unpack_from("<i", data, off + 48)[0]
         except struct.error:
             continue
+        if not 0 < numframes <= 2048 or not 0.0 < float(fps) <= 240.0:
+            continue
         name = clip_names[i]
         if name in used_names:
             suffix = 2
@@ -1729,8 +1657,6 @@ def _beta_animation_clips(mdl_path, data, bones, base_transforms):
                 suffix += 1
             name = f"{name}_{suffix}"
         used_names.add(name)
-        if not 0 < numframes <= 2048 or not 0.0 < float(fps) <= 240.0:
-            continue
         fps = float(fps)
         beta_len = (block_lens.get(block_for.get(i))
                     if seq_blocks is not None else None)
@@ -1862,7 +1788,7 @@ def _parse_mdl_beta(mdl_path):
 
     reference_frame = SmdFrame(time=0, transforms=dict(base_transforms))
 
-    # Bodyparts (header 0xFC/0x100); entries 16 bytes:
+    # Bodyparts (header 0xFC/0x100). Entries 16 bytes:
     # {sznameindex, nummodels, base, modelindex}
     numbodyparts, bodypartindex = unpack("<2i", 0xFC)
     numbodyparts = max(0, min(numbodyparts, 256))
@@ -2153,7 +2079,7 @@ def _parse_mdl_beta(mdl_path):
 
     try:
         clips, found_table = _beta_animation_clips(
-            mdl_path, data, bones, base_transforms
+            data, bones
         )
         if clips:
             model.metadata["animation_clips"] = clips
@@ -2215,14 +2141,14 @@ def parse_mdl(mdl_path: str) -> SmdModel:
     vvd_path = _find_companion_file(mdl_path, [".vvd"])
     vtx_path = _find_companion_file(mdl_path, [".dx90.vtx", ".dx80.vtx", ".vtx", ".sw.vtx"])
 
-    # Geometry companions may be absent on animation-only models;
+    # Geometry companions may be absent on animation-only models.
     # bones and animation sequences still load in that case.
     have_geometry_sources = bool(vvd_path and vtx_path)
     if not have_geometry_sources:
         vvd_vertices = []
         vtx_data = b""
     else:
-        vvd_vertices = _parse_vvd(vvd_path, checksum)
+        vvd_vertices = _parse_vvd(vvd_path)
 
         with open(vtx_path, "rb") as f:
             vtx_data = f.read()
@@ -2232,11 +2158,14 @@ def parse_mdl(mdl_path: str) -> SmdModel:
 
     # Bones
     bone_count, bone_offset = struct.unpack_from("<2i", data, 0x9C)
+    bone_count = max(0, min(int(bone_count), 4096))
     bones = []
     base_transforms = {}
 
     for i in range(bone_count):
         b_offset = bone_offset + i * 216
+        if b_offset < 0 or b_offset + 216 > len(data):
+            raise MdlParseError("MDL bone table overruns the file")
         sznameindex, parent = struct.unpack_from("<2i", data, b_offset)
         bone_name = _read_cstring(data, b_offset + sznameindex)
         pos = struct.unpack_from("<3f", data, b_offset + 32)
@@ -2249,38 +2178,51 @@ def parse_mdl(mdl_path: str) -> SmdModel:
 
     # Textures and search directories
     texture_count, texture_offset = struct.unpack_from("<2i", data, 0xCC)
+    texture_count = max(0, min(int(texture_count), 4096))
     textures = []
     for i in range(texture_count):
         t_offset = texture_offset + i * 64
+        if t_offset < 0 or t_offset + 64 > len(data):
+            raise MdlParseError("MDL texture table overruns the file")
         name_offset = struct.unpack_from("<i", data, t_offset)[0]
         textures.append(_read_cstring(data, t_offset + name_offset))
 
     texturedir_count, texturedir_offset = struct.unpack_from("<2i", data, 0xD4)
+    texturedir_count = max(0, min(int(texturedir_count), 4096))
     material_dirs = []
     for i in range(texturedir_count):
+        if texturedir_offset < 0 or texturedir_offset + i * 4 + 4 > len(data):
+            raise MdlParseError("MDL texture directory table overruns the file")
         dir_offset = struct.unpack_from("<i", data, texturedir_offset + i * 4)[0]
         material_dirs.append(_read_cstring(data, dir_offset).replace("\\", "/").strip("/"))
 
     # Skin replacement table (maps mesh material indices to active textures)
     skinreference_count, skinrfamily_count, skinreference_index = struct.unpack_from("<3i", data, 0xDC)
     skin_table = []
-    if skinreference_count > 0 and skinrfamily_count > 0 and 0 < skinreference_index < len(data):
-        total_skins = skinreference_count * skinrfamily_count
+    skinreference_count = max(0, min(int(skinreference_count), 4096))
+    skinrfamily_count = max(0, min(int(skinrfamily_count), 4096))
+    total_skins = skinreference_count * skinrfamily_count
+    if total_skins > 0 and 0 < skinreference_index and skinreference_index + total_skins * 2 <= len(data):
         raw_skins = struct.unpack_from(f"<{total_skins}h", data, skinreference_index)
         # Default skin family (family 0)
         skin_table = list(raw_skins[:skinreference_count])
 
-    # Geometry construction (MDL topology first; the VTX chain is found by validation)
+    # Geometry construction (MDL topology first. The VTX chain is found by validation)
     bodypart_count, bodypart_offset = struct.unpack_from("<2i", data, 0xE8)
     bodypart_count = max(0, min(int(bodypart_count), 256))
 
     mdl_topology = []
     for bp_i in range(bodypart_count):
         bp_offset = bodypart_offset + bp_i * 16
+        if bp_offset < 0 or bp_offset + 16 > len(data):
+            raise MdlParseError("MDL bodypart table overruns the file")
         _, nummodels, _, modelindex = struct.unpack_from("<4i", data, bp_offset)
+        nummodels = max(0, min(int(nummodels), 128))
         mesh_counts = []
         for mi in range(nummodels):
             test_m_offset = bp_offset + modelindex + mi * 148
+            if test_m_offset < 0 or test_m_offset + 76 > len(data):
+                raise MdlParseError("MDL model table overruns the file")
             mesh_counts.append(struct.unpack_from("<i", data, test_m_offset + 72)[0])
         mdl_topology.append((nummodels, mesh_counts))
 
@@ -2295,8 +2237,6 @@ def parse_mdl(mdl_path: str) -> SmdModel:
 
     min_bound = [float("inf"), float("inf"), float("inf")]
     max_bound = [float("-inf"), float("-inf"), float("-inf")]
-
-    dropped_total = 0
 
     vertices = []
     triangles = []
@@ -2390,7 +2330,6 @@ def parse_mdl(mdl_path: str) -> SmdModel:
                                 vvd_local.append(vvd_idx)
 
                             if not ok_tri or len(vvd_local) != 3:
-                                dropped_total += 1
                                 continue
 
                             smd_indices = []

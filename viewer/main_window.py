@@ -44,18 +44,20 @@ from viewer.help_dialogs import (
 )
 
 from viewer.settings_dialog import SettingsDialog
+from viewer.ui_style import DARK_THEME, dialog_stylesheet
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
 
         QCoreApplication.setOrganizationName("SourceModelViewer")
-        QCoreApplication.setApplicationName("SourceModelViewer")
+        QCoreApplication.setApplicationName("Source Model Viewer")
 
         self.setWindowTitle("Source Model Viewer")
         apply_app_icon(self)
         self.resize(1024, 768)
         self._geometry_restored = False
+        self._default_mat_mounted = ""
 
         self.animation_targets = []
         self.flex_info = None
@@ -90,6 +92,7 @@ class MainWindow(QMainWindow):
         controls_layout.setSpacing(4)
 
         self.play_button = QPushButton("Play")
+        self.play_button.setFixedWidth(52)
         self.play_button.setEnabled(False)
         self.play_button.setToolTip("Play or pause the active animation (Space)")
 
@@ -131,25 +134,16 @@ class MainWindow(QMainWindow):
         self.model_info_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.model_info_label.setToolTip("Loaded model: triangles, bones, materials, clips")
 
-        self.progress_slider = QSlider(Qt.Horizontal)
-        self.progress_slider.setEnabled(False)
-        self.progress_slider.setRange(0, 1000)
-        self.progress_slider.setSingleStep(10)
-        self.progress_slider.setPageStep(100)
+        self.progress_slider = self._make_slider()
 
-        self.intensity_slider = QSlider(Qt.Horizontal)
-        self.intensity_slider.setEnabled(False)
-        self.intensity_slider.setRange(0, 1000)
-        self.intensity_slider.setValue(1000)
-        self.intensity_slider.setSingleStep(10)
-        self.intensity_slider.setPageStep(100)
+        self.intensity_slider = self._make_slider(value=1000)
 
         self.shape_mode_check = QCheckBox("Shape Key Mode")
         self.shape_mode_check.setChecked(True)
         self.shape_mode_check.setEnabled(False)
 
         self.skeletal_check = QCheckBox("Skel")
-        self.skeletal_check.setToolTip("Apply skeletal animation from the loaded sequence SMD")
+        self.skeletal_check.setToolTip("Apply skeletal animation from the loaded clips")
         self.skeletal_check.setEnabled(False)
 
         self.driver_check = QCheckBox("Driver")
@@ -171,11 +165,7 @@ class MainWindow(QMainWindow):
         self.clip_combo.setToolTip("Select animation clip")
         self.clip_combo.currentIndexChanged.connect(self.clip_changed)
 
-        self.sequence_slider = QSlider(Qt.Horizontal)
-        self.sequence_slider.setEnabled(False)
-        self.sequence_slider.setRange(0, 1000)
-        self.sequence_slider.setSingleStep(10)
-        self.sequence_slider.setPageStep(100)
+        self.sequence_slider = self._make_slider()
         self.sequence_slider.valueChanged.connect(self.sequence_progress_changed)
 
         transport = QWidget()
@@ -268,6 +258,17 @@ class MainWindow(QMainWindow):
 
         self.statusBar().showMessage("Source Model Viewer in Python")
 
+    @staticmethod
+    def _make_slider(value=0, enabled=False):
+        slider = QSlider(Qt.Horizontal)
+        slider.setEnabled(enabled)
+        slider.setRange(0, 1000)
+        slider.setSingleStep(10)
+        slider.setPageStep(100)
+        if value:
+            slider.setValue(value)
+        return slider
+
     def keyPressEvent(self, event):
         # Key events that a child widget accepts (sliders, spin boxes,
         # checkboxes, line edits) never reach here, so their native handling
@@ -278,6 +279,11 @@ class MainWindow(QMainWindow):
             event.accept()
             return
         if key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End):
+            # Same gating as Space: do not swallow the event when
+            # nothing is loaded to step through.
+            if not self.play_button.isEnabled():
+                event.ignore()
+                return
             if key == Qt.Key_Left:
                 self.step_frame(-1)
             elif key == Qt.Key_Right:
@@ -318,7 +324,7 @@ class MainWindow(QMainWindow):
     def _create_actions(self):
         self.open_action = QAction("&Open...", self)
         self.open_action.setShortcut(QKeySequence.StandardKey.Open)
-        self.open_action.setStatusTip("Open a reference SMD or vertex animation file")
+        self.open_action.setStatusTip("Open a model file (SMD, VTA, DMX, MDL or VMDL_C)")
         self.open_action.triggered.connect(self.open_model)
 
         self.open_sequence_action = QAction("Open &Sequence SMD...", self)
@@ -374,11 +380,11 @@ class MainWindow(QMainWindow):
         self.controls_action.triggered.connect(self.show_controls)
 
         self.animation_guide_action = QAction("&Animation Guide...", self)
-        self.animation_guide_action.setStatusTip("How VTA and DMX animation works here")
+        self.animation_guide_action.setStatusTip("How vertex, skeletal and blend animation works here")
         self.animation_guide_action.triggered.connect(self.show_animation_guide)
 
         self.formats_action = QAction("Supported &Formats...", self)
-        self.formats_action.setStatusTip("SMD, VTA, and DMX format notes")
+        self.formats_action.setStatusTip("SMD, VTA, DMX, MDL and Source 2 format notes")
         self.formats_action.triggered.connect(self.show_formats)
 
         self.about_action = QAction("&About...", self)
@@ -591,7 +597,7 @@ class MainWindow(QMainWindow):
             label = self._clip_display_label(
                 index, clip_name, clip_model, duplicate_name
             )
-            self.clip_combo.addItem(label, index)
+            self.clip_combo.addItem(label)
         if clips:
             self.clip_combo.setCurrentIndex(0)
         self.clip_combo.setEnabled(bool(clips))
@@ -606,11 +612,21 @@ class MainWindow(QMainWindow):
         self.stop_playback()
         self.update_animation_ui()
 
+    def _auto_mount_enabled(self):
+        settings = QSettings("SourceModelViewer", "Settings")
+        return settings.value("materials/auto_mount", True, type=bool)
+
+    def _maybe_auto_mount(self, file_path):
+        """Auto-mount materials for file_path when the setting allows it."""
+        if self._auto_mount_enabled():
+            return self._auto_add_materials_root(file_path)
+        return ""
+
     def _display_compiled_model(self, parsed, file_path):
         # Shared post-parse handling for compiled models (Source 1 MDL
         # and Source 2 .vmdl_c): mount materials, push to the viewport,
         # wire animation clips, and report the load in the status bar.
-        auto_mat = self._auto_add_materials_root(file_path)
+        auto_mat = self._maybe_auto_mount(file_path)
 
         self._set_animation_clips([])
         self.viewport.set_model(parsed)
@@ -654,6 +670,65 @@ class MainWindow(QMainWindow):
 
         self.load_model_file(file_path)
 
+    @staticmethod
+    def _positions_match(previous, vertices):
+        """True when the kept target set still fits this reference mesh.
+
+        Vertex targets are keyed by source vertex id, so reusing them
+        on a reference with a different vertex order (DMX vs SMD of
+        the same model) tears the mesh. Compare sampled positions:
+        same count and matching samples mean the same ordering.
+        """
+        if previous is None or len(previous) != len(vertices):
+            return False
+        count = len(vertices)
+        if count == 0:
+            return True
+        step = max(1, count // 64)
+        for index in preceded_range(count, step):
+            position = vertices[index].position
+            other = previous[index]
+            if (
+                abs(position[0] - other[0]) > 0.001
+                or abs(position[1] - other[1]) > 0.001
+                or abs(position[2] - other[2]) > 0.001
+            ):
+                return False
+        return True
+
+    @staticmethod
+    def _positions_match(previous, vertices):
+        """True when the kept target set still fits this reference mesh.
+
+        Vertex targets are keyed by source vertex id, so reusing them
+        on a reference with a different vertex order (DMX vs SMD of
+        the same model) tears the mesh. Compare sampled positions:
+        same count and matching samples mean the same ordering.
+        """
+        if previous is None or len(previous) != len(vertices):
+            return False
+        count = len(vertices)
+        if count == 0:
+            return True
+        step = max(1, count // 64)
+        for index in range(0, count, step):
+            position = vertices[index].position
+            other = previous[index]
+            if (
+                abs(position[0] - other[0]) > 0.001
+                or abs(position[1] - other[1]) > 0.001
+                or abs(position[2] - other[2]) > 0.001
+            ):
+                return False
+        return True
+
+    def _load_error(self, detail, error):
+        QMessageBox.critical(
+            self,
+            "Load Error",
+            f"Could not load {detail}.\n{error}",
+        )
+
     def load_model_file(self, file_path):
         if is_dmx_file(file_path):
             self.open_dmx_model(file_path)
@@ -665,11 +740,7 @@ class MainWindow(QMainWindow):
             try:
                 parsed = parse_vmdl_c(file_path)
             except Exception as error:
-                QMessageBox.critical(
-                    self,
-                    "Load Error",
-                    f"Could not load Source 2 model.\n{error}",
-                )
+                self._load_error("Source 2 model", error)
                 return
 
             self._display_compiled_model(parsed, file_path)
@@ -679,11 +750,7 @@ class MainWindow(QMainWindow):
             try:
                 parsed = parse_mdl(file_path)
             except Exception as error:
-                QMessageBox.critical(
-                    self,
-                    "Load Error",
-                    f"Could not load compiled MDL model.\n{error}",
-                )
+                self._load_error("compiled MDL model", error)
                 return
 
             self._display_compiled_model(parsed, file_path)
@@ -692,17 +759,34 @@ class MainWindow(QMainWindow):
         try:
             parsed = parse_smd(file_path)
         except Exception as error:
-            QMessageBox.critical(
-                self,
-                "Load Error",
-                f"Could not load model file.\n{error}",
-            )
+            self._load_error("model file", error)
             return
 
         if parsed.has_geometry:
             self._set_animation_clips([])
+            kept_targets_note = ""
             if parsed.has_animation:
                 self.animation_targets = parsed.vertex_targets
+                self._animation_ref_positions = [
+                    vertex.position for vertex in parsed.vertices
+                ]
+            elif self.animation_targets and not self._positions_match(
+                self._animation_ref_positions, parsed.vertices
+            ):
+                # Previous targets were keyed to a different vertex
+                # order (e.g. DMX targets on an SMD reference). Applying
+                # them by raw id would tear the mesh. Drop them.
+                self.animation_targets = []
+                self._animation_ref_positions = None
+                kept_targets_note = (
+                    " Previous vertex animation dropped "
+                    "(different vertex order. Re-open it or enable "
+                    "Auto Match VTA IDs)."
+                )
+            elif self.animation_targets:
+                self._animation_ref_positions = [
+                    vertex.position for vertex in parsed.vertices
+                ]
 
             self.viewport.set_model(parsed)
             self.viewport.set_animation_targets(self.animation_targets)
@@ -722,7 +806,7 @@ class MainWindow(QMainWindow):
                 )
             else:
                 self.statusBar().showMessage(
-                    f"Loaded {len(parsed.triangles)} triangles from {file_path}"
+                    f"Loaded {len(parsed.triangles)} triangles from {file_path}.{kept_targets_note}"
                 )
 
             self._show_animation_warnings()
@@ -781,11 +865,7 @@ class MainWindow(QMainWindow):
                     "This file does not contain triangles or vertex animation.\n\n" + details,
                 )
 
-        settings = QSettings("SourceModelViewer", "Settings")
-        auto_mount_enabled = settings.value("materials/auto_mount", True, type=bool)
-
-        if auto_mount_enabled:
-            self._auto_add_materials_root(file_path)
+        self._maybe_auto_mount(file_path)
 
     @staticmethod
     def _model_paths_from_mime(mime_data):
@@ -809,7 +889,8 @@ class MainWindow(QMainWindow):
             event.ignore()
 
     def dragMoveEvent(self, event):
-        if event.mimeData() and event.mimeData().hasUrls():
+        paths = self._model_paths_from_mime(event.mimeData())
+        if any(self._is_model_path(path) for path in paths):
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -838,20 +919,30 @@ class MainWindow(QMainWindow):
         try:
             reference_model, animation_clips = load_dmx(file_path)
         except Exception as error:
-            QMessageBox.critical(
-                self,
-                "Load Error",
-                f"Could not load DMX file.\n{error}",
-            )
+            self._load_error("DMX file", error)
             return
 
         loaded_something = False
         message = None
 
+        auto_mat = self._maybe_auto_mount(file_path)
+
         if reference_model is not None and reference_model.has_geometry:
             self._set_animation_clips([])
             if reference_model.has_animation:
                 self.animation_targets = reference_model.vertex_targets
+                self._animation_ref_positions = [
+                    vertex.position for vertex in reference_model.vertices
+                ]
+            elif self.animation_targets and not self._positions_match(
+                self._animation_ref_positions, reference_model.vertices
+            ):
+                self.animation_targets = []
+                self._animation_ref_positions = None
+            elif self.animation_targets:
+                self._animation_ref_positions = [
+                    vertex.position for vertex in reference_model.vertices
+                ]
 
             self.viewport.set_model(reference_model)
             self.viewport.set_animation_targets(self.animation_targets)
@@ -863,6 +954,8 @@ class MainWindow(QMainWindow):
 
             if reference_model.has_animation:
                 message += f" and {len(reference_model.vertex_targets) - 1} shape keys"
+            if auto_mat:
+                message += f" (Mounted materials: {auto_mat})"
 
             self.statusBar().showMessage(message)
 
@@ -905,11 +998,7 @@ class MainWindow(QMainWindow):
             try:
                 _, animation_clips = load_dmx(file_path)
             except Exception as error:
-                QMessageBox.critical(
-                    self,
-                    "Load Error",
-                    f"Could not load DMX file.\n{error}",
-                )
+                self._load_error("DMX file", error)
                 return
 
             if not animation_clips:
@@ -936,11 +1025,7 @@ class MainWindow(QMainWindow):
         try:
             parsed = parse_smd(file_path)
         except Exception as error:
-            QMessageBox.critical(
-                self,
-                "Load Error",
-                f"Could not load sequence file.\n{error}",
-            )
+            self._load_error("sequence file", error)
             return
 
         if not parsed.frames:
@@ -993,11 +1078,7 @@ class MainWindow(QMainWindow):
         try:
             info = parse_flex_info(file_path)
         except Exception as error:
-            QMessageBox.critical(
-                self,
-                "Load Error",
-                f"Could not load flex info file.\n{error}",
-            )
+            self._load_error("flex info file", error)
             return
 
         if (
@@ -1023,6 +1104,13 @@ class MainWindow(QMainWindow):
                 f"Loaded flex info from {file_path}. Load a VTA or model to apply it."
             )
 
+    def _mount_materials_dir(self, dir_path, parent, on_mounted=None):
+        self.viewport.renderer.add_material_directory(dir_path)
+        self.viewport.update()
+        if on_mounted is not None:
+            on_mounted()
+        self.statusBar().showMessage(f"Materials folder: {dir_path}")
+
     def set_materials_folder(self):
         dir_path = QFileDialog.getExistingDirectory(
             self,
@@ -1030,9 +1118,7 @@ class MainWindow(QMainWindow):
             "",
         )
         if dir_path:
-            self.viewport.renderer.add_material_directory(dir_path)
-            self.viewport.update()
-            self.statusBar().showMessage(f"Materials folder: {dir_path}")
+            self._mount_materials_dir(dir_path, self)
 
     def _auto_add_materials_root(self, file_path):
         norm = os.path.normpath(file_path)
@@ -1066,9 +1152,16 @@ class MainWindow(QMainWindow):
 
         return None
 
+    def _dialog_theme(self):
+        settings = QSettings("SourceModelViewer", "Settings")
+        theme = settings.value("window/theme", DARK_THEME, type=int)
+        return theme if theme in (0, 1) else DARK_THEME
+
     def show_materials(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("Materials")
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.setStyleSheet(dialog_stylesheet(self._dialog_theme()))
         dialog.resize(780, 460)
         layout = QVBoxLayout(dialog)
 
@@ -1130,10 +1223,7 @@ class MainWindow(QMainWindow):
                 dialog, "Select Materials Directory", ""
             )
             if dir_path:
-                self.viewport.renderer.add_material_directory(dir_path)
-                self.viewport.update()
-                fill()
-                self.statusBar().showMessage(f"Materials folder: {dir_path}")
+                self._mount_materials_dir(dir_path, dialog, on_mounted=fill)
 
         folder_button.clicked.connect(choose_folder)
         close_button.clicked.connect(dialog.accept)
@@ -1171,16 +1261,18 @@ class MainWindow(QMainWindow):
             self._bodygroup_dialog.close()
             self._bodygroup_dialog = None
 
-    def _bodygroup_name(self, group_index):
+    def _bodygroup_groups(self):
         metadata = (getattr(self._bodygroup_model, "metadata", None) or {})
-        groups = metadata.get("bodygroups") or []
+        return metadata.get("bodygroups") or []
+
+    def _bodygroup_name(self, group_index):
+        groups = self._bodygroup_groups()
         if 0 <= group_index < len(groups):
             return groups[group_index].get("name") or f"Body {group_index + 1}"
         return f"Body {group_index + 1}"
 
     def _bodygroup_option_name(self, group_index, choice):
-        metadata = (getattr(self._bodygroup_model, "metadata", None) or {})
-        groups = metadata.get("bodygroups") or []
+        groups = self._bodygroup_groups()
         if 0 <= group_index < len(groups):
             options = groups[group_index].get("options") or []
             if 0 <= choice < len(options):
@@ -1245,6 +1337,8 @@ class MainWindow(QMainWindow):
 
         dialog = QDialog(self)
         dialog.setWindowTitle("Bodygroups")
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.setStyleSheet(dialog_stylesheet(self._dialog_theme()))
         dialog.resize(460, 520)
         dialog.setModal(True)
 
@@ -1326,7 +1420,6 @@ class MainWindow(QMainWindow):
             dialog.exec()
         finally:
             self._bodygroup_dialog = None
-            dialog.close()
 
     def _try_auto_flex_info(self, file_path):
         base_path = os.path.splitext(file_path)[0]
@@ -1416,6 +1509,7 @@ class MainWindow(QMainWindow):
 
     def clear_animation(self):
         self.animation_targets = []
+        self._animation_ref_positions = None
         self.flex_info = None
         self.flex_info_override = False
 
@@ -1428,7 +1522,6 @@ class MainWindow(QMainWindow):
 
     def clear_sequence(self):
         self._set_animation_clips([])
-        self.sequence_slider.setEnabled(False)
         self.statusBar().showMessage("Sequence cleared")
 
     def reset_camera(self):
@@ -1455,37 +1548,63 @@ class MainWindow(QMainWindow):
         self._show_animation_warnings()
 
         if enabled:
-            self.statusBar().showMessage("Auto match enabled")
+            matched = self.viewport.renderer.animator.matched_count
+            ignored = self.viewport.renderer.animator.ignored_count
+            self.statusBar().showMessage(
+                f"Auto match enabled: {matched} target(s) matched by position, {ignored} ignored"
+            )
         else:
             self.statusBar().showMessage("Auto match disabled")
 
     def toggle_culling(self):
-        self.viewport.set_backface_culling(self.culling_action.isChecked())
+        enabled = self.culling_action.isChecked()
+        self.viewport.set_backface_culling(enabled)
+        QSettings("SourceModelViewer", "Settings").setValue(
+            "viewport/backface_culling", enabled
+        )
 
     def toggle_grid(self):
-        self.viewport.set_show_grid(self.show_grid_action.isChecked())
+        enabled = self.show_grid_action.isChecked()
+        self.viewport.set_show_grid(enabled)
+        QSettings("SourceModelViewer", "Settings").setValue(
+            "viewport/show_grid", enabled
+        )
 
     def toggle_axes(self):
-        self.viewport.set_show_axes(self.show_axes_action.isChecked())
+        enabled = self.show_axes_action.isChecked()
+        self.viewport.set_show_axes(enabled)
+        QSettings("SourceModelViewer", "Settings").setValue(
+            "viewport/show_axes", enabled
+        )
 
     def toggle_show_controls(self):
         visible = self.show_controls_action.isChecked()
         self.controls_frame.setVisible(visible)
-        settings = QSettings("SourceModelViewer", "Settings")
-        settings.setValue("window/show_controls", visible)
+        QSettings("SourceModelViewer", "Settings").setValue(
+            "window/show_controls", visible
+        )
 
     def toggle_wireframe(self):
-        self.viewport.set_wireframe(self.wireframe_action.isChecked())
+        enabled = self.wireframe_action.isChecked()
+        self.viewport.set_wireframe(enabled)
+        QSettings("SourceModelViewer", "Settings").setValue(
+            "model/wireframe", enabled
+        )
 
     def toggle_skeleton(self):
-        self.viewport.set_show_skeleton(self.skeleton_action.isChecked())
+        enabled = self.skeleton_action.isChecked()
+        self.viewport.set_show_skeleton(enabled)
+        QSettings("SourceModelViewer", "Settings").setValue(
+            "model/show_skeleton", enabled
+        )
 
     def toggle_root_motion(self):
         enabled = self.root_motion_action.isChecked()
         self.viewport.set_root_motion(enabled)
 
-        settings = QSettings("SourceModelViewer", "Settings")
-        settings.setValue("model/root_motion", enabled)
+        QSettings("SourceModelViewer", "Settings").setValue(
+            "model/root_motion", enabled
+        )
 
         if enabled:
             self.statusBar().showMessage(
@@ -1502,8 +1621,13 @@ class MainWindow(QMainWindow):
             self.uv_checker_action.setChecked(False)
             self.uv_checker_action.blockSignals(False)
             self.viewport.set_model_view_mode("solid")
+            mode = "solid"
         else:
             self.viewport.set_model_view_mode("textured")
+            mode = "textured"
+        QSettings("SourceModelViewer", "Settings").setValue(
+            "model/view_mode", mode
+        )
 
     def toggle_uv_checker(self):
         if self.uv_checker_action.isChecked():
@@ -1511,8 +1635,13 @@ class MainWindow(QMainWindow):
             self.solid_view_action.setChecked(False)
             self.solid_view_action.blockSignals(False)
             self.viewport.set_model_view_mode("uv_checker")
+            mode = "uv_checker"
         else:
             self.viewport.set_model_view_mode("textured")
+            mode = "textured"
+        QSettings("SourceModelViewer", "Settings").setValue(
+            "model/view_mode", mode
+        )
 
     def _apply_view_mode_actions(self, mode):
         self.solid_view_action.blockSignals(True)
@@ -1526,6 +1655,9 @@ class MainWindow(QMainWindow):
         enabled = self.proximity_skin_action.isChecked()
 
         self.viewport.set_proximity_skin(enabled)
+        QSettings("SourceModelViewer", "Settings").setValue(
+            "model/proximity_skin", enabled
+        )
         self.update_animation_ui()
 
         if enabled:
@@ -1845,10 +1977,7 @@ class MainWindow(QMainWindow):
         self.update_animation_ui()
 
     def fps_changed(self, value):
-        if value < 1:
-            value = 1
-
-        self.play_timer.setInterval(int(1000 / value))
+        self.play_timer.setInterval(int(1000 / max(1, value)))
 
     def sync_sliders_from_renderer(self):
         progress_value = int(round(self.viewport.progress() * 1000.0))
@@ -1911,8 +2040,12 @@ class MainWindow(QMainWindow):
             self.sync_sliders_from_renderer()
         else:
             if vta_count == 0:
+                self.progress_slider.blockSignals(True)
+                self.intensity_slider.blockSignals(True)
                 self.progress_slider.setValue(0)
                 self.intensity_slider.setValue(1000)
+                self.progress_slider.blockSignals(False)
+                self.intensity_slider.blockSignals(False)
                 self.viewport.set_progress(0.0)
                 self.viewport.set_intensity(1.0)
 
@@ -1935,14 +2068,20 @@ class MainWindow(QMainWindow):
             step_button.setEnabled(step_enabled)
         self.loop_check.setEnabled(play_enabled)
 
-        # Update clip combo and sequence slider
+        # Update clip combo and sequence slider.
+        # Block signals: an unblocked setCurrentIndex re-enters
+        # clip_changed, which rebuilds pose sliders, stops playback,
+        # recurses into this method, and can trigger autoplay during
+        # what is only a passive sync from the renderer state.
         clips = self.viewport.clip_names()
         if clips:
             self.clip_combo.setEnabled(True)
             current_index = self.viewport.current_clip_index()
             if 0 <= current_index < self.clip_combo.count():
                 if self.clip_combo.currentIndex() != current_index:
+                    self.clip_combo.blockSignals(True)
                     self.clip_combo.setCurrentIndex(current_index)
+                    self.clip_combo.blockSignals(False)
         else:
             self.clip_combo.setEnabled(False)
 
@@ -2103,11 +2242,7 @@ class MainWindow(QMainWindow):
             label = QLabel(name)
             label.setToolTip(f"Pose parameter: {name}")
 
-            slider = QSlider(Qt.Horizontal)
-            slider.setRange(0, 1000)
-            slider.setValue(500)
-            slider.setSingleStep(10)
-            slider.setPageStep(100)
+            slider = self._make_slider(value=500, enabled=True)
             slider.setToolTip(f"{name}: {start:g} to {end:g}")
             slider.valueChanged.connect(
                 lambda _value, axis_index=axis: self.pose_slider_changed(axis_index)
@@ -2216,10 +2351,18 @@ class MainWindow(QMainWindow):
         fov = settings.value("viewport/fov", 45, type=int)
         self.viewport.renderer.camera.fov = fov
 
-        # Default materials folder if set
+        # Default materials folder if set. Mount once: this method
+        # runs from showEvent and after every Settings accept, and
+        # re-adding on every call only triggers texture cache drops.
         default_mat = settings.value("materials/default_dir", "", type=str)
-        if default_mat and os.path.isdir(default_mat):
+        default_mat = os.path.normpath(default_mat) if default_mat else ""
+        if (
+            default_mat
+            and os.path.isdir(default_mat)
+            and default_mat != self._default_mat_mounted
+        ):
             self.viewport.renderer.add_material_directory(default_mat)
+            self._default_mat_mounted = default_mat
 
         # Defaults
         default_fps = settings.value("defaults/fps", 30, type=int)
@@ -2277,10 +2420,19 @@ class MainWindow(QMainWindow):
 
     def open_settings(self):
         dialog = SettingsDialog(self)
-        if dialog.exec():
-            self.apply_settings()
-            # apply_settings() may already have shown a skybox error;
-            # do not overwrite it with the generic message.
-            skybox_error = getattr(self.viewport.renderer, "skybox_error", "")
-            if not skybox_error:
-                self.statusBar().showMessage("Settings saved")
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        accepted = dialog.exec()
+        if not accepted:
+            # Skybox preview mutates the live viewport. Restore the
+            # saved skybox so cancel does not leave the preview behind.
+            settings = QSettings("SourceModelViewer", "Settings")
+            saved_name = settings.value("viewport/skybox", None, type=str)
+            if saved_name is not None:
+                self.viewport.set_skybox(saved_name)
+            return
+        self.apply_settings()
+        # apply_settings() may already have shown a skybox error.
+        # do not overwrite it with the generic message.
+        skybox_error = getattr(self.viewport.renderer, "skybox_error", "")
+        if not skybox_error:
+            self.statusBar().showMessage("Settings saved")

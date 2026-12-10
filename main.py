@@ -18,7 +18,6 @@ def main():
 
     app = QApplication(sys.argv)
     app.setApplicationVersion(__version__)
-    app.setApplicationName("Source Model Viewer")
     app.setOrganizationName("SourceModelViewer")
     apply_app_icon(app)
 

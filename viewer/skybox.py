@@ -116,11 +116,20 @@ def discover_skyboxes(base_dir=None):
     if not os.path.isdir(base):
         return entries
 
-    for folder_name in sorted(os.listdir(base)):
+    try:
+        top_entries = sorted(os.listdir(base))
+    except OSError:
+        return entries
+
+    for folder_name in top_entries:
         folder = os.path.join(base, folder_name)
         if not os.path.isdir(folder):
             continue
-        filenames = sorted(f for f in os.listdir(folder) if _is_image(f))
+        try:
+            folder_files = os.listdir(folder)
+        except OSError:
+            continue
+        filenames = sorted(f for f in folder_files if _is_image(f))
         if not filenames:
             continue
         groups = _cubemap_groups(filenames)
@@ -145,7 +154,7 @@ def discover_skyboxes(base_dir=None):
             )
 
     # Loose panorama files directly in the skybox directory.
-    for filename in sorted(os.listdir(base)):
+    for filename in top_entries:
         path = os.path.join(base, filename)
         if os.path.isfile(path) and _is_image(filename):
             entries.append(
@@ -255,7 +264,7 @@ def load_skybox_faces(entry):
 
 
 def load_skybox(name, base_dir=None):
-    """Load a skybox by name; raises SkyboxError when not found."""
+    """Load a skybox by name. Raises SkyboxError when not found."""
     entry = find_skybox(name, base_dir)
     if entry is None:
         raise SkyboxError(f"Skybox not found: {name!r}")

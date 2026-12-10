@@ -2,32 +2,7 @@ import re
 
 from typing import Dict
 
-
-def _read_text_lines(path: str):
-    with open(path, "rb") as handle:
-        data = handle.read()
-
-    if not data:
-        return []
-
-    if data[:3] == b"\xef\xbb\xbf":
-        text = data.decode("utf-8-sig", errors="ignore")
-
-    elif data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        text = data.decode("utf-16", errors="ignore")
-
-    else:
-        sample = data[:4096]
-
-        if b"\x00" in sample:
-            try:
-                text = data.decode("utf-16", errors="ignore")
-            except UnicodeError:
-                text = data.decode("utf-8", errors="ignore")
-        else:
-            text = data.decode("utf-8", errors="ignore")
-
-    return text.splitlines()
+from viewer.smd_parser import _read_text_lines
 
 
 FPS_PATTERN = re.compile(r"\bfps\s+([0-9]+(?:\.[0-9]+)?)", re.I)

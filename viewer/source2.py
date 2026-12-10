@@ -10,7 +10,7 @@ plumbing so the individual parsers stay focused on their payload:
 * ``lz4_block_decompress`` decompresses one raw LZ4 block.
 
 Two KV1 string-table placements exist in compiled files. One folds the
-string count into the Bytes4 array, the other keeps it separate; the
+string count into the Bytes4 array, the other keeps it separate. The
 reader tries both and accepts the first layout that decodes.
 """
 
@@ -311,8 +311,8 @@ def read_kv1(
     for string_start in candidates:
         if string_start > len(buf):
             continue
-        reader = _KV1Reader(buf, count4, count8, string_start, on_object)
         try:
+            reader = _KV1Reader(buf, count4, count8, string_start, on_object)
             root = reader.read_root()
             if isinstance(root, dict) and root:
                 return root, False

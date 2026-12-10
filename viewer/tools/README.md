@@ -27,9 +27,11 @@ Scripts
   counts, and flags missing shader, missing diffuse texture param,
   and texture refs not found next to the material.
 - run_testfiles.py: smoke test over viewer/tools/testfiles/
-  (Suzanne models and one .vtf per format).
+  (Suzanne models and one .vtf per format). Supports --strict only;
+  its materials section is currently skipped (no .vmt/.vmat_c
+  fixtures are bundled yet).
 
-Common flags
+Common flags (modelcheck, texturecheck, materialcheck)
 
 - paths: one or more files or folders.
 - -r / --recursive: recurse into subfolders.
@@ -38,6 +40,9 @@ Common flags
 - --json: machine-readable output, one JSON object per file.
 
 Exit codes: 0 = ok, 1 = a check failed, 2 = no files matched.
+Explicitly named files keep going through the check even when their
+extension is unknown, so a mistyped path reports an unsupported
+extension instead of silently matching nothing.
 
 Adding a check
 

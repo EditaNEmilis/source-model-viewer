@@ -1,7 +1,7 @@
 """Source 2 morph and flex data from the MRPH block.
 
 The compiled morph set stores every flex delta in one texture atlas.
-A morph owns a list of rects; each rect maps a block of atlas texels
+A morph owns a list of rects. Each rect maps a block of atlas texels
 onto a block of the vertex grid (vertex id = row * width + column).
 Texel channels are quantised deltas: ``channel / 255 * range + offset``,
 one vector per bundle type (position speed, normal wrinkle).
@@ -38,12 +38,18 @@ class MorphBundle:
     __slots__ = ("u_source", "v_source", "offsets", "ranges")
 
     def __init__(self, entry: dict) -> None:
-        self.u_source = float(entry.get("m_flULeftSrc", 0.0))
-        self.v_source = float(entry.get("m_flVTopSrc", 0.0))
+        try:
+            self.u_source = float(entry.get("m_flULeftSrc", 0.0))
+            self.v_source = float(entry.get("m_flVTopSrc", 0.0))
+        except (TypeError, ValueError) as error:
+            raise MorphError(f"Bad morph bundle source: {error}") from error
         offsets = entry.get("m_offsets") or [0.0, 0.0, 0.0, 0.0]
         ranges = entry.get("m_ranges") or [1.0, 1.0, 1.0, 1.0]
-        self.offsets = [float(value) for value in offsets[:4]]
-        self.ranges = [float(value) for value in ranges[:4]]
+        try:
+            self.offsets = [float(value) for value in offsets[:4]]
+            self.ranges = [float(value) for value in ranges[:4]]
+        except (TypeError, ValueError) as error:
+            raise MorphError(f"Bad morph bundle range: {error}") from error
 
 
 class MorphRect:
@@ -52,10 +58,13 @@ class MorphRect:
     __slots__ = ("x", "y", "width", "height", "bundles", "_u_width", "_v_height")
 
     def __init__(self, entry: dict) -> None:
-        self.x = int(entry.get("m_nXLeftDst", 0))
-        self.y = int(entry.get("m_nYTopDst", 0))
-        self._u_width = float(entry.get("m_flUWidthSrc", 0.0))
-        self._v_height = float(entry.get("m_flVHeightSrc", 0.0))
+        try:
+            self.x = int(entry.get("m_nXLeftDst", 0))
+            self.y = int(entry.get("m_nYTopDst", 0))
+            self._u_width = float(entry.get("m_flUWidthSrc", 0.0))
+            self._v_height = float(entry.get("m_flVHeightSrc", 0.0))
+        except (TypeError, ValueError) as error:
+            raise MorphError(f"Bad morph rect fields: {error}") from error
         self.width = 0
         self.height = 0
         self.bundles: List[MorphBundle] = [
@@ -115,8 +124,11 @@ def parse_morph_block(blob: bytes) -> MorphSet:
         raise MorphError("MRPH payload did not decode to an object")
 
     morph_set = MorphSet()
-    morph_set.width = int(root.get("m_nWidth") or 0)
-    morph_set.height = int(root.get("m_nHeight") or 0)
+    try:
+        morph_set.width = int(root.get("m_nWidth") or 0)
+        morph_set.height = int(root.get("m_nHeight") or 0)
+    except (TypeError, ValueError) as error:
+        raise MorphError(f"Bad MRPH vertex grid: {error}") from error
     if morph_set.width <= 0 or morph_set.height <= 0:
         raise MorphError("MRPH vertex grid is empty")
 
@@ -145,11 +157,18 @@ def parse_morph_block(blob: bytes) -> MorphSet:
     for entry in root.get("m_FlexControllers") or []:
         if not isinstance(entry, dict):
             continue
+        ctrl_min = entry.get("min", 0.0)
+        ctrl_max = entry.get("max", 1.0)
+        try:
+            ctrl_min = float(ctrl_min) if ctrl_min is not None else 0.0
+            ctrl_max = float(ctrl_max) if ctrl_max is not None else 1.0
+        except (TypeError, ValueError) as error:
+            raise MorphError(f"Bad flex controller range: {error}") from error
         morph_set.flex_controllers.append({
             "name": str(entry.get("m_szName") or ""),
             "type": str(entry.get("m_szType") or ""),
-            "min": float(entry.get("min", 0.0) or 0.0),
-            "max": float(entry.get("max", 1.0) or 1.0),
+            "min": ctrl_min,
+            "max": ctrl_max,
         })
 
     for entry in root.get("m_FlexRules") or []:

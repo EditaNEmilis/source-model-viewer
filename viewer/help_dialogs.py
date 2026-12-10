@@ -5,9 +5,6 @@ from viewer import __version__
 from viewer.ui_style import DARK_THEME, LIGHT_THEME, dialog_stylesheet
 
 
-# Backward-compatible alias for the dark dialog stylesheet.
-DIALOG_STYLE = dialog_stylesheet(DARK_THEME)
-
 _PAGE_STYLE = (
     "body { font-family: 'Segoe UI', 'Noto Sans', sans-serif; "
     "font-size: 13px; color: #d6d8de; line-height: 150%; }"
@@ -50,13 +47,14 @@ def _page(title, body, theme=DARK_THEME):
 def show_help_dialog(parent, title, html, width=560, height=540):
     theme = QSettings("SourceModelViewer", "Settings").value(
         "window/theme", DARK_THEME, type=int)
-    if theme == LIGHT_THEME:
-        # MainWindow builds the html with the default dark style; swap the
-        # embedded page style so the text stays legible on a light dialog.
-        html = html.replace(_PAGE_STYLE, _PAGE_STYLE_LIGHT)
+    if theme == LIGHT_THEME and _PAGE_STYLE in html:
+        # Callers build pages with the default dark style. Swap the
+        # embedded page style so the text stays legible in light theme.
+        html = html.replace(_PAGE_STYLE, _PAGE_STYLE_LIGHT, 1)
 
     dialog = QDialog(parent)
     dialog.setWindowTitle(title)
+    dialog.setAttribute(Qt.WA_DeleteOnClose)
     dialog.resize(width, height)
     dialog.setStyleSheet(dialog_stylesheet(theme))
 
@@ -105,7 +103,7 @@ def controls_html(theme=DARK_THEME):
          "Frames / fps / duration / looping of the selected clip"),
         ("Model info label",
          "Triangles, bones, materials and clip count of the loaded model"),
-        ("Clip dropdown", "Switch between animation clips (DMX, SMD, MDL, GoldSrc, beta probe)"),
+        ("Clip dropdown", "Switch between animation clips (DMX, SMD, MDL, GoldSrc, HL2 beta)"),
         ("Pose parameter sliders",
          "Blend a multi-blend sequence in one or two dimensions (walk/run directions, aim grids)"),
         ("Sequence slider", "Scrub through skeletal animation (SMD, DMX, MDL, GoldSrc, beta clips)"),
@@ -147,11 +145,11 @@ def controls_html(theme=DARK_THEME):
         "<p><code>Clip</code> selects an animation clip (DMX, SMD sequence, "
         "compiled MDL sequence, HL1 alpha sequence, or retail GoldSrc sequence). "
         "<code>Sequence</code> scrubs through the current skeletal animation.</p>"
-        "<p>Retail MDL sequences with several blends show <code>Pose</code> "
-        "sliders instead of a direction list. One slider covers 1D direction "
-        "grids such as <code>walk_all</code>. Two sliders cover 2D grids such as "
-        "<code>Aim_all</code>. The neighbouring blend cells are interpolated "
-        "continuously.</p>"
+        "<p>Sequences with several blends (retail MDL and retail GoldSrc) show "
+        "<code>Pose</code> sliders instead of a direction list. One slider covers "
+        "1D direction grids such as <code>walk_all</code>. Two sliders cover 2D "
+        "grids such as <code>Aim_all</code>. The neighbouring blend cells are "
+        "interpolated continuously.</p>"
         "<p><code>View &gt; Root Motion</code> applies the sequence movement "
         "table, so walk and run cycles travel instead of running in place. "
         "<code>View &gt; Bodygroups...</code> switches each bodypart variant "
@@ -161,6 +159,11 @@ def controls_html(theme=DARK_THEME):
         "material view (Textured, Solid Color, UV Checker), wireframe overlay, "
         "and skeleton overlay. The same options live in "
         "<code>File &gt; Settings...</code> (Ctrl+,) under Viewport and Model.</p>"
+        "<p>The background can be a skybox instead of a solid color. Skyboxes "
+        "live in <code>viewer/assets/skybox/</code>: each subfolder is one "
+        "skybox, either a six face cubemap set or a single panorama image. "
+        "Pick one in <code>Settings &gt; Viewport</code> with live preview. "
+        "the bundled <code>sky_day01</code> cubemap ships with the app.</p>"
         "<h2>Materials and Textures</h2>"
         "<p>Compiled MDL models auto-mount their workshop or game materials directory. "
         "You can also manually set a directory via <code>File &gt; Set Materials Folder...</code> "

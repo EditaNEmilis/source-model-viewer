@@ -1,4 +1,5 @@
 import ctypes
+import sys
 import numpy as np
 from OpenGL.GL import (
     GL_ARRAY_BUFFER,
@@ -89,6 +90,11 @@ class MeshBuffers:
         normals = np.ascontiguousarray(normals, dtype=np.float32)
 
         if len(positions) != self.vertex_count:
+            print(
+                f"mesh_buffers.update: vertex count mismatch "
+                f"({len(positions)} != {self.vertex_count}). Keeping stale VBO",
+                file=sys.stderr,
+            )
             return
 
         glBindBuffer(GL_ARRAY_BUFFER, self.position_buf)

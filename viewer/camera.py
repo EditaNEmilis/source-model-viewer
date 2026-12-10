@@ -44,6 +44,8 @@ class Camera:
         self.zoom_speed = 0.1
         self.zoom_drag_speed = 0.002
 
+        self._update_clip()
+
     def eye(self):
         cos_pitch = math.cos(self.pitch)
 

@@ -1,27 +1,7 @@
 import numpy as np
 
-from viewer.skeleton import evaluate_world_matrices
-
-
-def _normalize_normals(normals):
-    if normals.size == 0:
-        return normals
-
-    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
-
-    out = np.divide(
-        normals,
-        lengths,
-        out=np.zeros_like(normals),
-        where=lengths > 0.00000001,
-    )
-
-    zero = lengths[:, 0] < 0.00000001
-
-    if np.any(zero):
-        out[zero] = (0.0, 0.0, 1.0)
-
-    return out
+from viewer.pose import _normalize_normals
+from viewer.skeleton import evaluate_world_matrices, multiply_matrices
 
 
 class Skinning:
@@ -133,7 +113,7 @@ class Skinning:
             if inv_bind is None:
                 continue
 
-            skin = _multiply(world_matrix, inv_bind)
+            skin = multiply_matrices(world_matrix, inv_bind)
 
             self.skin_matrices[index] = np.array(
                 skin, dtype=np.float32
@@ -182,18 +162,3 @@ class Skinning:
             skinned_normals[zero] = normals[zero]
 
         return skinned_positions[:, :3], skinned_normals
-
-
-def _multiply(a, b):
-    result = [0.0] * 16
-
-    for row in range(4):
-        for col in range(4):
-            result[row * 4 + col] = (
-                a[row * 4 + 0] * b[0 * 4 + col]
-                + a[row * 4 + 1] * b[1 * 4 + col]
-                + a[row * 4 + 2] * b[2 * 4 + col]
-                + a[row * 4 + 3] * b[3 * 4 + col]
-            )
-
-    return tuple(result)

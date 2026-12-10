@@ -13,6 +13,30 @@ _DARK = """
         background-color: #17181d;
         color: #d6d8de;
     }
+    QWidget {
+        background-color: #17181d;
+        color: #d6d8de;
+    }
+    QScrollArea, QScrollArea > QWidget > QWidget {
+        background-color: #17181d;
+        border: none;
+    }
+    QHeaderView::section {
+        background-color: #20222a;
+        color: #f2f3f7;
+        border: 1px solid #2a2c34;
+        padding: 4px 8px;
+    }
+    QTableWidget {
+        background-color: #17181d;
+        color: #d6d8de;
+        gridline-color: #2a2c34;
+        border: 1px solid #2a2c34;
+    }
+    QTableWidget::item:selected {
+        background-color: #343742;
+        color: #f2f3f7;
+    }
     QTabWidget::pane {
         border: 1px solid #2a2c34;
         background-color: #17181d;
@@ -78,6 +102,30 @@ _DARK = """
 _LIGHT = """
     QDialog {
         background-color: #f2f3f6;
+        color: #20222a;
+    }
+    QWidget {
+        background-color: #f2f3f6;
+        color: #20222a;
+    }
+    QScrollArea, QScrollArea > QWidget > QWidget {
+        background-color: #f2f3f6;
+        border: none;
+    }
+    QHeaderView::section {
+        background-color: #e2e5ec;
+        color: #20222a;
+        border: 1px solid #c8ccd6;
+        padding: 4px 8px;
+    }
+    QTableWidget {
+        background-color: #f2f3f6;
+        color: #20222a;
+        gridline-color: #c8ccd6;
+        border: 1px solid #c8ccd6;
+    }
+    QTableWidget::item:selected {
+        background-color: #d5d9e3;
         color: #20222a;
     }
     QTabWidget::pane {

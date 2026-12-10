@@ -187,7 +187,7 @@ def _decode_buffers(
 ) -> Tuple[bytes, bytes, int, int]:
     """Return (vertex_bytes, index_bytes, vertex_count, index_count).
 
-    Buffer payloads are addressed from the MBUF block start (base);
+    Buffer payloads are addressed from the MBUF block start (base).
     the final index buffer of this file overruns the nominal block
     end by 44 bytes into the next block, so reads go to the whole
     file image, not the trimmed block slice.
@@ -195,11 +195,15 @@ def _decode_buffers(
     # Data offsets are relative to the descriptor fields
     # (refB = descriptor + 16).
     voff = base + table + vb_tbl + vbuf_id * 24
+    if not (0 <= voff <= len(data) - 24):
+        raise MdlParseError("Vertex buffer descriptor outside the file")
     count, size, _aoff, _an, doff, _total = struct.unpack_from("<IiIIIi", data, voff)
     stride = size & 0x3FFFFFF
     vstart = voff + 16 + doff
     vdata = bytes(data[vstart:vstart + count * stride])
     ioff = base + table + 8 + ib_tbl + ibuf_id * 24
+    if not (0 <= ioff <= len(data) - 24):
+        raise MdlParseError("Index buffer descriptor outside the file")
     icount, isize, _a, _n, idoff, _t = struct.unpack_from("<IiIIIi", data, ioff)
     esize = isize & 0x3FFFFFF
     istart = ioff + 16 + idoff
@@ -209,9 +213,13 @@ def _decode_buffers(
 
 def _find_mbuf_table(mbuf: bytes) -> int:
     for off in range(0, 1024, 4):
+        if off + 16 > len(mbuf):
+            break
         _vb_off, vb_n, _ib_off, ib_n = struct.unpack_from("<4I", mbuf, off)
         if 1 <= vb_n <= 64 and 1 <= ib_n <= 64:
             # Sanity: first vertex descriptor must have a sane stride.
+            if off + _vb_off < 0 or off + _vb_off + 8 > len(mbuf):
+                continue
             count, size = struct.unpack_from("<Ii", mbuf, off + _vb_off)
             if 0 < (size & 0x3FFFFFF) <= 256 and 0 < count < 10_000_000:
                 return off
@@ -274,7 +282,10 @@ def _decode_normal(
             ((packed >> 10) & 0x3FF) / 1023.0 * 2.0 - 1.0,
             ((packed >> 20) & 0x3FF) / 1023.0 * 2.0 - 1.0,
         )
-    nx, ny, nz, _nw = vdata[offset:offset + 4]
+    raw = vdata[offset:offset + 4]
+    if len(raw) < 4:
+        return (0.0, 0.0, 1.0)
+    nx, ny, nz, _nw = raw
     return (nx / 255 * 2 - 1, ny / 255 * 2 - 1, nz / 255 * 2 - 1)
 
 
@@ -471,10 +482,17 @@ def parse_vmdl_c(path: str) -> SmdModel:
     material_paths: Dict[str, str] = {}
 
     for draw in draws:
-        vbuf_id = int(draw["m_vertexBuffers"][0]["m_hBuffer"])
-        ibuf_id = int(draw["m_indexBuffer"]["m_hBuffer"])
-        nverts = int(draw["m_nVertexCount"])
-        nindex = int(draw["m_nIndexCount"])
+        try:
+            vbuf_id = int(draw["m_vertexBuffers"][0]["m_hBuffer"])
+            ibuf_id = int(draw["m_indexBuffer"]["m_hBuffer"])
+            nverts = int(draw["m_nVertexCount"])
+            nindex = int(draw["m_nIndexCount"])
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            raise MdlParseError(
+                f"Malformed VMDL draw call: {error}"
+            ) from error
+        if nverts < 0 or nindex < 0:
+            raise MdlParseError("Draw call has a negative vertex or index count")
         base = len(model.vertices)
         vdata, idata, vb_count, ib_count = _decode_buffers(
             data, mbuf_off, table, vb_off_tbl, ib_off_tbl,

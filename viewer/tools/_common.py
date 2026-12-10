@@ -28,7 +28,13 @@ def is_power_of_two(value):
 
 
 def collect_paths(inputs, extensions=None, recursive=False):
-    """Expand files/dirs from CLI args into a sorted list of files."""
+    """Expand files/dirs from CLI args into a sorted list of files.
+
+    Explicitly named files are kept even when their extension does not
+    match, so a typo like ``modelcheck foo.txt`` reports an unsupported
+    extension instead of silently matching nothing. Missing explicit
+    paths are kept too, so the caller can report them as failures.
+    """
     extensions = {e.lower().lstrip(".") for e in (extensions or [])}
     found = []
     for item in inputs:
@@ -40,10 +46,8 @@ def collect_paths(inputs, extensions=None, recursive=False):
                     found.append(os.path.join(dirpath, name))
                 if not recursive:
                     break
-        elif os.path.isfile(item):
-            found.append(item)
         else:
-            found.append(item)  # keep missing paths so caller reports them
+            found.append(item)
     return sorted(set(found))
 
 
@@ -211,7 +215,12 @@ def report(path, result, args, label=""):
         print(f"[{tag}] {path}" + (f" ({label})" if label else ""))
         stats = result.get("stats")
         if stats:
-            parts = ", ".join(f"{k}={v}" for k, v in stats.items() if k not in ("materials",) and v not in (None, [], {}, False))
+            # Identity/empty checks, not ``v not in (..., False)``:
+            # 0 == False in Python, and zero counts are real data.
+            parts = ", ".join(
+                f"{k}={v}" for k, v in stats.items()
+                if k != "materials" and v is not None and v != [] and v != {} and v is not False
+            )
             if parts:
                 print(f"       stats: {parts}")
             if stats.get("materials"):
@@ -244,10 +253,3 @@ def run_checks(args, check_one, extensions):
     if not args.json and not args.quiet:
         print(f"\n{len(paths)} file(s) checked, {failures} failure(s)")
     return 1 if failures else 0
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    add_common_args(parser)
-    args = parser.parse_args(argv)
-    raise NotImplementedError("subclass main()")

@@ -2,6 +2,30 @@
 
 Changelog of each versions.
 
+## [1.0.0] | Finally, a polished version!
+
+*Took a while to make a Python alternative program of HLMV, huh?..*
+
+### Fixed
+- Truncated or corrupt files now fail with the documented parse errors instead of raw `struct.error`/`IndexError` escaping the GUI: retail MDL header, skin and bone tables. GoldSrc retail counts and offsets. VTF header length guard. VMDL MBUF and draw-call bounds. DMX empty data-start list and the profile-loop catch-all now only retries format errors. MRPH flex controller `max=0.0` no longer becomes `1.0`. VMT/VMAT magic checks aligned so `materialcheck` reports the real reason. Source 2 KV1 double string-table layout fallback fixed (reader construction was outside the try, leaking `_Truncated` past callers).
+- Renderer: material props load before the first draw of each material (first frame used to draw with empty nodraw/blend/alphatest/tint and self-heal on the next paint). GL state in the model and skeleton passes is restored in `finally` blocks so a mid-batch exception cannot leave the matrix pushed or color mask altered. Skeleton sampling failures are recorded instead of silently swallowed. The blend-cell cache is cleared unconditionally on model switch. GL uploads outside paint run with the viewport context explicitly current.
+- UI: passive clip sync in `update_animation_ui` no longer re-enters `clip_changed` and can autoplay mid-sync. Cancelling Settings restores the saved skybox instead of leaving the live preview behind. Materials, Bodygroups, Settings, and help dialogs delete on close instead of leaking as hidden children. Menu toggles (grid, axes, culling, wireframe, skeleton, view mode, proximity skin) persist like show-controls and root motion already did. The `materials/auto_mount` setting now gates compiled models too and DMX auto-mounts. Frame step keys no longer swallow events when nothing is loaded.
+- Tools: zero counts print again in text reports (0 was dropped because `0 == False`). Unknown extensions report as unsupported instead of fall-through parsing. `materialcheck` actually probes `materials/`-prefixed refs and plain `$basetexture "name"` refs, with consistent missing-shader severity.
+- VTX strip indices are bounds-checked against the group index buffer. A bogus strip is skipped instead of raising `IndexError`. HL2 beta clip-name dedup no longer burns a suffix on records skipped for bad frame counts.
+- DMX skeletons now build their bone hierarchy: `_build_bones` used the model's `jointTransforms` list (pure `DmeTransform` entries, no `children`), so every bone had parent -1 and the skeleton overlay collapsed toward the origin. The `DmeJoint` elements are used first now, with `jointTransforms` only as a fallback.
+- Vertex animation targets are no longer reused blindly on the next reference model: DMX and SMD exports of the same model share vertex counts and links but not vertex order, so applying DMX shape keys to an SMD tore the mesh. Reuse now verifies sampled vertex positions match. Mismatches drop the targets and say so in the status bar.
+- Materials and Bodygroups dialogs are readable in both themes: nested containers (`QScrollArea`, form body, table) fell back to the system light palette while labels used dark-theme text. The stylesheet now themes `QWidget`, scroll areas, table headers, and selection colors.
+- `is_vmat_c_file` scans the resource block table for REDI/DATA instead of fixed offsets (block order varies per resource. Fixed offsets rejected every real `.vmat_c`).
+
+### Changed
+- Help dialogs document skyboxes, GoldSrc and retail MDL blend sliders uniformly, and drop stale claims ("beta probe", retail-only pose sliders, pre-MDL status tips).
+
+### Removed (dead code, grep-verified no callers)
+- `read_vmdl_c_info`, `BETA_ANIMDESC_SIZE`, `is_gldsrc_version`, `is_goldsrc_anim_lib`, `STUDIO_NF_ADDITIVE`, VTF `_block_size`, DMX `_get_time_array`, renderer `reset_view`/`set_skybox_faces`/`clip_metadata`/`current_clip_name`, viewport wrappers, `app_icon_path`, help `DIALOG_STYLE` alias, tools `_common.main` stub, the unused `animblock` parameter plumbing in `mdl_anim`, and unused params/locals in the MDL and GoldSrc parsers.
+
+### Internal cleanup
+- Leaf dedupes with no behavior change: shared normalizer (pose/skinning), shared cstring and quaternion helpers (mdl_anim), GoldSrc `_bone_world_matrices`/`_read_skin_table`/`_append_corner`/`_decode_embedded_texture`, shared text-line reader (flex_info), `_normalize_normal` reuse in DMX, `_make_slider`/`_load_error`/`_mount_materials_dir`/`_bodygroup_groups` in the main window, renderer `_push_model_transform` and `_draw_model_batches`, identical VVD fixup branches collapsed.
+
 ## [0.9.0] | Controls and UIs, other works
 
 ### Added
